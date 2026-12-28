@@ -1,23 +1,13 @@
-/* What the core and the wallpapers share. A new wallpaper is a .c file that fills in a
- * "Wallpaper" and is added to the WALLPAPERS list in core.c. */
+/* What the wallpapers share. A new wallpaper is a .c file that fills in a "Wallpaper" and is
+ * added to the WALLPAPERS list in settings.c. Nothing here may depend on Windows or macOS. */
 #ifndef CORE_H
 #define CORE_H
-#ifndef UNICODE
-#define UNICODE
-#endif
-#ifndef _UNICODE
-#define _UNICODE
-#endif
-#define WIN32_LEAN_AND_MEAN
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
-#include <windows.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #define FULL_TURN 6.28318530718f
 #define MAX_TEXT 64
@@ -74,6 +64,17 @@ static inline int gradient(const int *c, int n, float t) {
 }
 
 float randf(float a, float b);
+
+/* Do they start with the same n characters, ignoring the case of A-Z? */
+static inline int sameStart(const char *a, const char *b, size_t n) {
+    for (; n; n--, a++, b++) {
+        const int x = *a >= 'A' && *a <= 'Z' ? *a + 32 : *a, y = *b >= 'A' && *b <= 'Z' ? *b + 32 : *b;
+        if (x != y) return 0;
+        if (!x) break;
+    }
+    return 1;
+}
+static inline int sameText(const char *a, const char *b) { return sameStart(a, b, (size_t)-1); }
 
 /* Texts of the wallpapers, in the language chosen in the settings (lang.c) */
 enum {

@@ -21,6 +21,6 @@ static const char *const NAMES[][2] = {
 };
 
 const char *modernName(const char *name) {
-    for (size_t i = 0; i < sizeof NAMES / sizeof *NAMES; i++) if (!_stricmp(name, NAMES[i][0])) return NAMES[i][1];
+    for (size_t i = 0; i < sizeof NAMES / sizeof *NAMES; i++) if (sameText(name, NAMES[i][0])) return NAMES[i][1];
     return name;
 }
