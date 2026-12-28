@@ -54,7 +54,8 @@ static const struct { const char *id; int color, style; } ITEMS[N_ITEMS] = {
 };
 
 typedef struct {
-    float fps, rows, width, graphHeight, margin, bottomMargin;
+    float fps, rows, width, graphHeight, margin, topMargin, bottomMargin;
+    float secondsGap, dateGap, clockGap, itemGap, barGap, sideGap, bottomGap;   /* empty rows or columns between elements */
     int clock, background;
     wchar_t zones[N_ZONES][MAX_LIST + 1], side[MAX_TEXT + 1];
 } LayoutCfg;
@@ -68,7 +69,13 @@ static const Setting COLUMN_SETTINGS[] = {
     {"clock", 'b', &column.clock, "1", 0, 0},
     {"graphHeight", 'f', &column.graphHeight, "7", 2, 40},
     {"margin", 'f', &column.margin, "5", 0, 200},
+    {"topMargin", 'f', &column.topMargin, "3", 0, 60},
     {"bottomMargin", 'f', &column.bottomMargin, "5", 0, 60},
+    {"secondsGap", 'f', &column.secondsGap, "2", 0, 30},
+    {"dateGap", 'f', &column.dateGap, "1", 0, 30},
+    {"clockGap", 'f', &column.clockGap, "2", 0, 60},
+    {"itemGap", 'f', &column.itemGap, "2", 0, 30},
+    {"barGap", 'f', &column.barGap, "1", 0, 30},
     {"rows", 'f', &column.rows, "70", 40, 200},
     {"fps", 'f', &column.fps, "24", 1, 60},
     {"background", 'c', &column.background, "#070b0c", 0, 0},
@@ -83,7 +90,15 @@ static const Setting DASHBOARD_SETTINGS[] = {
     {"clock", 'b', &dashboard.clock, "1", 0, 0},
     {"graphHeight", 'f', &dashboard.graphHeight, "10", 2, 40},
     {"margin", 'f', &dashboard.margin, "4", 0, 200},
+    {"topMargin", 'f', &dashboard.topMargin, "3", 0, 60},
     {"bottomMargin", 'f', &dashboard.bottomMargin, "30", 0, 60},
+    {"secondsGap", 'f', &dashboard.secondsGap, "2", 0, 30},
+    {"dateGap", 'f', &dashboard.dateGap, "1", 0, 30},
+    {"clockGap", 'f', &dashboard.clockGap, "2", 0, 60},
+    {"itemGap", 'f', &dashboard.itemGap, "2", 0, 30},
+    {"barGap", 'f', &dashboard.barGap, "1", 0, 30},
+    {"sideGap", 'f', &dashboard.sideGap, "5", 0, 100},
+    {"bottomGap", 'f', &dashboard.bottomGap, "4", 0, 100},
     {"rows", 'f', &dashboard.rows, "90", 40, 200},
     {"fps", 'f', &dashboard.fps, "24", 1, 60},
     {"background", 'c', &dashboard.background, "#070b0c", 0, 0},
@@ -153,7 +168,7 @@ static int fixedHeight(const Piece *q, int w) {
     }
     return 3;                           /* title, axis and details; the graph is counted apart */
 }
-static int gapAfter(const Piece *q) { return q->style == F_TEXT || q->style == F_BAR ? 1 : 2; }
+static int gapAfter(const LayoutCfg *v, const Piece *q) { return (int)(q->style == F_TEXT || q->style == F_BAR ? v->barGap : v->itemGap); }
 
 /* Stacks the pieces of a zone. Graphs share the space left; if not everything fits, the last ones are dropped */
 static void stack(Panel *p, int z) {
@@ -165,7 +180,7 @@ static void stack(Panel *p, int z) {
         flex = fixed = 0;
         for (int i = 0, last = -1; i < n; i++) {
             if (q[i].item >= 0 && !p->d.d[q[i].item].available) continue;
-            if (last >= 0) fixed += gapAfter(&q[last]);
+            if (last >= 0) fixed += gapAfter(p->v, &q[last]);
             fixed += fixedHeight(&q[i], k.w);
             flex += isFlexible(&q[i]);
             last = i;
@@ -179,25 +194,26 @@ static void stack(Panel *p, int z) {
         if (q[i].item >= 0 && !p->d.d[q[i].item].available) continue;
         q[i].placed = 1;
         q[i].c = k.c; q[i].f = f; q[i].w = k.w; q[i].h = h;
-        f += fixedHeight(&q[i], k.w) + (isFlexible(&q[i]) ? h : 0) + gapAfter(&q[i]);
+        f += fixedHeight(&q[i], k.w) + (isFlexible(&q[i]) ? h : 0) + gapAfter(p->v, &q[i]);
     }
 }
 
 /* The same, but side by side */
 static void layRow(Panel *p, int z) {
     const Box k = p->boxes[z];
-    int n = 0, i = 0, fits = (k.w + 4) / 26;
+    const int gap = (int)p->v->bottomGap;
+    int n = 0, i = 0, fits = (k.w + gap) / (22 + gap);
     for (int j = 0; j < p->n[z]; j++) {
         Piece *q = &p->p[z][j];
         q->placed = (q->item < 0 || p->d.d[q->item].available) && n < fits;
         n += q->placed;
     }
     if (!n) return;
-    const int w = (k.w - 4 * (n - 1)) / n;
+    const int w = (k.w - gap * (n - 1)) / n;
     for (int j = 0; j < p->n[z]; j++) {
         Piece *q = &p->p[z][j];
         if (!q->placed) continue;
-        q->c = k.c + i++ * (w + 4);
+        q->c = k.c + i++ * (w + gap);
         q->w = w;
         q->h = k.h - 3;
         q->f = k.f + (isFlexible(q) ? 0 : (k.h - fixedHeight(q, w)) / 2);
@@ -437,20 +453,23 @@ static void destroy(void *e) {
 /* Fits the clock in a box: digits, seconds and date. Returns the rows it takes */
 static int placeClock(Panel *p, const Grid *g, Box k, int centered) {
     ClockCfg c = clockCfg;
-    const int footer = (c.seconds ? 2 : 0) + (c.date ? 2 : 0) + 1;
+    const int gap = (int)p->v->secondsGap, dateGap = (int)p->v->dateGap;
+    const int footer = 1 + (c.seconds ? gap + 1 : 0) + (c.date ? (c.seconds ? dateGap : gap) + 1 : 0);
     float height = k.w * 0.6f * 0.92f / 2.86f * 0.72f;  /* what the width allows... */
-    const int limit = centered ? k.h * 6 / 10 : k.h / 3;
-    if (height > limit - footer) height = (float)(limit - footer);  /* ...and what the height allows */
+    int limit = (centered ? k.h * 6 / 10 : k.h / 3) - 5;    /* wider gaps do not shrink the digits while there is room */
+    if (limit > k.h - footer) limit = k.h - footer;
+    if (height > limit) height = (float)limit;      /* ...and what the height allows */
     if (height < 4) height = 4;
     const float y0 = (float)(k.f + (centered ? (int)(k.h - height - footer) / 2 : 0));
     c.size = height / g->rows;
     c.centerX = (k.c + k.w / 2.0f) / g->cols;
     c.centerY = (y0 + height / 2) / g->rows;
     c.textWidth = k.w;
-    c.secondsGap = 2;
-    c.dateGap = c.seconds ? 2 : 1;
+    c.secondsGap = ceilf(height) - height + 1 + gap - !c.seconds;       /* without seconds, the date takes their place */
+    if (c.secondsGap <= 0) c.secondsGap = 0.01f;    /* 0 would mean automatic */
+    c.dateGap = c.seconds ? dateGap + 1 : 1;
     p->clock = clockCreate(g, &c);
-    return (int)ceilf(height) + footer + 1;
+    return (int)ceilf(height) + footer;
 }
 
 static Panel *newPanel(const LayoutCfg *v) {
@@ -477,9 +496,9 @@ static void *createColumn(const Grid *g) {
     if (w < 60) w = 60;
     if (w > g->cols - m - 1) w = g->cols - m - 1;
     if (w < 20) w = 20;
-    Box k = {!isName(column.side, "left") ? g->cols - m - w : m, 3, w, g->rows - 3 - (int)column.bottomMargin};
+    Box k = {!isName(column.side, "left") ? g->cols - m - w : m, (int)column.topMargin, w, g->rows - (int)column.topMargin - (int)column.bottomMargin};
     if (column.clock) {
-        int n = placeClock(p, g, k, 0) + 1;
+        int n = placeClock(p, g, k, 0) + (int)column.clockGap;
         if (!p->clock) { destroy(p); return NULL; }
         k.f += n; k.h -= n;
     }
@@ -490,12 +509,13 @@ static void *createColumn(const Grid *g) {
 static void *createDashboard(const Grid *g) {
     Panel *p = newPanel(&dashboard);
     if (!p) return NULL;
-    const int m = (int)dashboard.margin, height = g->rows - 3 - (int)dashboard.bottomMargin;
+    const int m = (int)dashboard.margin, top = (int)dashboard.topMargin, height = g->rows - top - (int)dashboard.bottomMargin;
+    const int side = (int)dashboard.sideGap, below = (int)dashboard.clockGap;
     int w = (int)(g->cols * dashboard.width);
     if (w < 28) w = 28;
     const int wi = p->n[Z_LEFT] ? w : 0, wd = p->n[Z_RIGHT] ? w : 0;
-    Box center = {m + wi + (wi ? 5 : 0), 3, 0, height};
-    center.w = g->cols - m - wd - (wd ? 5 : 0) - center.c;
+    Box center = {m + wi + (wi ? side : 0), top, 0, height};
+    center.w = g->cols - m - wd - (wd ? side : 0) - center.c;
     /* The bottom zone: tall if it has any graph, short if there are only bars */
     int ha = 0;
     for (int i = 0; i < p->n[Z_BOTTOM]; i++) {
@@ -504,15 +524,15 @@ static void *createDashboard(const Grid *g) {
         if (h > ha) ha = h;
     }
     if (center.w >= 64) {
-        p->boxes[Z_LEFT] = (Box){m, 3, wi, height};
-        p->boxes[Z_RIGHT] = (Box){g->cols - m - wd, 3, wd, height};
-        p->boxes[Z_BOTTOM] = (Box){center.c, 3 + height - ha, center.w, ha};
-        center.h -= ha + (ha ? 2 : 0);
+        p->boxes[Z_LEFT] = (Box){m, top, wi, height};
+        p->boxes[Z_RIGHT] = (Box){g->cols - m - wd, top, wd, height};
+        p->boxes[Z_BOTTOM] = (Box){center.c, top + height - ha, center.w, ha};
+        center.h -= ha + (ha ? below : 0);
     } else {                            /* portrait screen: clock on top, side panels below */
-        const int total = g->cols - 2 * m, half = wi && wd ? (total - 5) / 2 : total, hr = dashboard.clock ? height / 3 : 0;
-        center = (Box){m, 3, total, hr};
-        p->boxes[Z_BOTTOM] = (Box){m, 3 + height - ha, total, ha};
-        const Box sidePanel = {m, 3 + hr, half, height - hr - ha - (ha ? 2 : 0)};
+        const int total = g->cols - 2 * m, half = wi && wd ? (total - side) / 2 : total, hr = dashboard.clock ? height / 3 : 0;
+        center = (Box){m, top, total, hr};
+        p->boxes[Z_BOTTOM] = (Box){m, top + height - ha, total, ha};
+        const Box sidePanel = {m, top + hr, half, height - hr - ha - (ha ? below : 0)};
         p->boxes[Z_LEFT] = p->boxes[Z_RIGHT] = sidePanel;
         if (wi) p->boxes[Z_RIGHT].c = m + total - half;
     }

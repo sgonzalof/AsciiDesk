@@ -126,6 +126,22 @@ bottom = cores:cores, disk:bar, battery:bar
 
 `uptime` supports only `text` and `number`. Every other item supports all styles except `cores`.
 
+### Spacing
+
+`[column]` and `[dashboard]` have a setting for the space between elements, counted in empty rows:
+
+| Setting | Space |
+| --- | --- |
+| `secondsGap` | Between the clock digits and the seconds line |
+| `dateGap` | Between the seconds line and the date |
+| `clockGap` | Below the clock |
+| `itemGap` | Below each graph or large number |
+| `barGap` | Below each bar or line of text |
+| `sideGap` | Between the side panels and the center, in columns; only in `[dashboard]` |
+| `bottomGap` | Between the bottom items, in columns; only in `[dashboard]` |
+
+`topMargin`, `bottomMargin` and `margin` set the distance to the edges of the screen.
+
 ### Colors and warnings
 
 The `[data]` section sets the data colors, the refresh interval and the warning limits. For example, `warnTemp = 80` switches temperatures to the warning color at 80 °C. The clock digits take their colors and typeface from `[clock]`.
