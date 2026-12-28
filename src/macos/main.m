@@ -15,6 +15,7 @@
 #include <sys/file.h>
 
 #define FRAMES 2                        /* one on screen while the other is drawn */
+#define KEEP_DRAWING 2                  /* seconds after being covered, so that switching desktops does not stop it */
 
 /* One per monitor */
 @interface Screen : NSObject {
@@ -23,6 +24,7 @@
     NSWindow *window;
     CALayer *picture;                   /* only the part of the screen that the wallpaper uses */
     int shown;                          /* which of the frames */
+    double seen;                        /* last time it was visible */
 }
 @end
 @implementation Screen
@@ -82,6 +84,8 @@ static int prepareScreen(Screen *s) {
 static void drawScreen(Screen *s, float dt) {
     if (!s->view.state) return;
     viewAdvance(&s->view, dt);
+    const Grid *r = &s->view.r;
+    if (!memcmp(r->cells, s->view.frames[s->shown].cells, sizeof *r->cells * r->cols * r->rows)) return;  /* already on screen */
     const int next = (s->shown + 1) % FRAMES;
     IOSurfaceRef surface = canvasSurface(&s->view.frames[next].canvas);
     if (IOSurfaceIsInUse(surface)) return;      /* the screen is running late: skip this one */
@@ -159,7 +163,11 @@ static int onBattery(void) {
     return info && [(__bridge NSString *)IOPSGetProvidingPowerSourceType((__bridge CFTypeRef)info) isEqual:@kIOPSBatteryPowerValue];
 }
 
-static int isCovered(const Screen *s) { return !(s->window.occlusionState & NSWindowOcclusionStateVisible); }
+static int isCovered(Screen *s) {
+    const double now = seconds();
+    if (s->window.occlusionState & NSWindowOcclusionStateVisible) s->seen = now;
+    return now - s->seen > KEEP_DRAWING;
+}
 
 /* Returns whether any monitor needs drawing */
 static int isVisible(void) {
@@ -171,8 +179,16 @@ static int isVisible(void) {
 
 /* -------------------------------- Main loop -------------------------------- */
 
+static double nextCheck;
+
+/* Without waiting for the next check */
+static void checkNow(void) {
+    nextCheck = 0;
+    if (timer) dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, DISPATCH_TIME_FOREVER, 0);
+}
+
 static void tick(void) {
-    static double nextCheck, spentTotal;
+    static double spentTotal;
     static int visible = 1, measured;
     double now = seconds(), wait;
     if (now >= nextCheck) {
@@ -198,7 +214,7 @@ static void tick(void) {
         }
         wait = paceWait(seconds());
     }
-    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait > 0 ? wait * NSEC_PER_SEC : 0)), DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait > 0 ? wait * NSEC_PER_SEC : 0)), DISPATCH_TIME_FOREVER, 4 * NSEC_PER_MSEC);
 }
 
 /* ------------------------------ Menu bar icon and menu ------------------------------ */
@@ -258,6 +274,7 @@ static NSMenuItem *add(NSMenu *m, NSString *title, SEL action, NSInteger tag, in
     paused = !paused;
     icon.button.appearsDisabled = paused;
     icon.button.toolTip = paused ? @"AsciiDesk (paused)" : @"AsciiDesk";
+    checkNow();
 }
 
 - (void)openSettings:(id)x {
@@ -281,8 +298,9 @@ static NSMenuItem *add(NSMenu *m, NSString *title, SEL action, NSInteger tag, in
 
 /* -------------------------------- Events -------------------------------- */
 
-- (void)lock:(NSNotification *)n { (void)n; locked = 1; }
-- (void)unlock:(NSNotification *)n { (void)n; locked = 0; }
+- (void)lock:(NSNotification *)n { (void)n; locked = 1; checkNow(); }
+- (void)unlock:(NSNotification *)n { (void)n; locked = 0; checkNow(); }
+- (void)visibilityChanged:(NSNotification *)n { (void)n; checkNow(); }
 - (void)monitorsChanged { showWallpaper(); }
 
 - (void)applicationDidChangeScreenParameters:(NSNotification *)n {
@@ -326,6 +344,7 @@ static NSMenuItem *add(NSMenu *m, NSString *title, SEL action, NSInteger tag, in
         [all addObserver:self selector:@selector(unlock:) name:@"com.apple.screenIsUnlocked" object:nil];
         showWallpaper();
     }
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(visibilityChanged:) name:NSWindowDidChangeOcclusionStateNotification object:nil];
     paceReset(seconds());
     timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler(timer, ^{ tick(); });
