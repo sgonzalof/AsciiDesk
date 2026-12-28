@@ -1,6 +1,6 @@
 # 1. Support macOS with a shared core and one native program per system
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-28
 
 ## Context
