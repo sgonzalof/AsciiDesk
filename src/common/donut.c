@@ -26,6 +26,7 @@ static const Setting SETTINGS[] = {
 typedef struct {
     float K, *z, *tube, *ring;
     int nTube, nRing, N;
+    float *px, *py, *inv;               /* one turn of the ring */
     int16_t glyphs[MAX_TEXT];
 } Donut;
 
@@ -41,13 +42,13 @@ static void region(Grid *r) {
     r->rows = f1 > r->f0 ? f1 - r->f0 : 1;
 }
 
-/* Cosines and sines: computed once, not on every frame */
+/* Cosines and sines: computed once, not on every frame. Two turns, so that any arc is in one piece */
 static float *circleTable(float step, int *n) {
     *n = (int)ceilf(FULL_TURN / step);
-    float *t = malloc(sizeof(float) * 2 * *n);
-    if (t) for (int i = 0; i < *n; i++) {
-        t[i * 2] = cosf(FULL_TURN * i / *n);
-        t[i * 2 + 1] = sinf(FULL_TURN * i / *n);
+    float *t = malloc(sizeof(float) * 4 * *n);
+    if (t) for (int i = 0; i < *n * 2; i++) {
+        t[i * 2] = cosf(FULL_TURN * (i % *n) / *n);
+        t[i * 2 + 1] = sinf(FULL_TURN * (i % *n) / *n);
     }
     return t;
 }
@@ -55,7 +56,7 @@ static float *circleTable(float step, int *n) {
 static void destroy(void *e) {
     Donut *d = e;
     if (!d) return;
-    free(d->z); free(d->tube); free(d->ring); free(d);
+    free(d->z); free(d->tube); free(d->ring); free(d->px); free(d);
 }
 
 static void *create(const Grid *r) {
@@ -69,7 +70,10 @@ static void *create(const Grid *r) {
     d->tube = circleTable(r->cw * 0.9f / nearScale, &d->nTube);
     d->ring = circleTable(r->cw * 0.9f / (nearScale * 3), &d->nRing);
     d->z = malloc(sizeof(float) * r->cols * r->rows);
-    if (!d->tube || !d->ring || !d->z) { destroy(d); return NULL; }
+    d->px = malloc(sizeof(float) * 3 * d->nRing);
+    if (!d->tube || !d->ring || !d->z || !d->px) { destroy(d); return NULL; }
+    d->py = d->px + d->nRing;
+    d->inv = d->py + d->nRing;
     return d;
 }
 
@@ -85,14 +89,26 @@ static void advance(void *e, Grid *r, float dt, double t) {
 
     for (int j = 0; j < d->nTube; j++) {
         const float ct = d->tube[j * 2], st = d->tube[j * 2 + 1], cx = 2 + ct;
-        for (int i = 0; i < d->nRing; i++) {
-            const float cp = d->ring[i * 2], sp = d->ring[i * 2 + 1];
+        /* Only the arc that faces the camera: the rest is always behind it. The margin keeps the points on the edge */
+        float turn = 5 * ct * cA;
+        if (fabsf(turn) < 0.001f) turn = 0.001f;
+        const float edge = asinf(clampf(-(2 * ct + 5 * st * sA) / turn, -1, 1)) / FULL_TURN;
+        const float *arc = d->ring + 2 * (int)((turn > 0 ? 0.5f - edge : 1 + edge) * d->nRing);
+        int n = (int)((0.5f + (turn > 0 ? 2 : -2) * edge) * d->nRing) + 2;
+        if (n > d->nRing) n = d->nRing;
+        /* Apart from the rest so that the compiler can work out several points at once */
+        for (int i = 0; i < n; i++) {
+            const float cp = arc[i * 2], sp = arc[i * 2 + 1];
             /* Point on the torus: rotated around X (A), then around Z (B) */
             const float x0 = cx * cp, z0 = cx * sp;
             const float y1 = st * cA - z0 * sA, z1 = st * sA + z0 * cA;
             const float inv = 1 / (5 + z1);
-            const float px = (ox + K * inv * (x0 * cB - y1 * sB)) * icw;
-            const float py = (oy - K * inv * (x0 * sB + y1 * cB)) * ich;
+            d->px[i] = (ox + K * inv * (x0 * cB - y1 * sB)) * icw;
+            d->py[i] = (oy - K * inv * (x0 * sB + y1 * cB)) * ich;
+            d->inv[i] = inv;
+        }
+        for (int i = 0; i < n; i++) {
+            const float cp = arc[i * 2], sp = arc[i * 2 + 1], px = d->px[i], py = d->py[i], inv = d->inv[i];
             if (px < 0 || py < 0) continue;
             const int c = (int)px, f = (int)py;
             if (c >= cols || f >= rows) continue;
