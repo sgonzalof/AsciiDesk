@@ -1,7 +1,7 @@
 /* Clock with system data. Two layouts (column and dashboard) made of the same pieces:
  *   list in the .ini  ->  pieces (item + style)  ->  place  ->  paint */
+#include "platform.h"
 #include "sysdata.h"
-#include <wctype.h>
 
 #define MAX_PIECES 16                   /* per zone */
 #define NT 12                           /* tones of each color */
@@ -132,7 +132,7 @@ typedef struct {
 
 static int isName(const wchar_t *w, const char *name) {
     char t[32];
-    return WideCharToMultiByte(CP_UTF8, 0, w, -1, t, sizeof t, NULL, NULL) && !_stricmp(modernName(t), name);
+    return toUtf8(t, sizeof t, w) && sameText(modernName(t), name);
 }
 
 static void readList(Panel *p, int z) {
@@ -257,9 +257,15 @@ static void drawValue(Panel *p, const Piece *q, int right, int f, int max, int c
     }
 }
 
+static void titleOf(const Piece *q, wchar_t *t, int n) {
+    const wchar_t drive = q->item == D_DISK ? driveLetter(dataCfg.drive) : 0;
+    if (drive) swprintf(t, n, L"%ls %lc", tr(q->item), (wint_t)drive);
+    else swprintf(t, n, L"%ls", tr(q->item));
+}
+
 static void drawTitle(Panel *p, const Piece *q, int color, int withValue) {
     wchar_t t[32];
-    swprintf(t, 32, q->item == D_DISK ? L"%ls %lc" : L"%ls", tr(q->item), towupper(dataCfg.drive[0]));
+    titleOf(q, t, 32);
     int n = drawText(p, q->c, q->f, q->w, t, toneOf(p, color, 1)), v = withValue ? (int)wcslen(q->text) : 0;
     if (v > q->w - n - 1) v = q->w - n - 1;
     if (v > 0) drawValue(p, q, q->c + q->w, q->f, v, toneOf(p, color, 1));
@@ -402,7 +408,7 @@ static void paintPiece(Panel *p, Piece *q, float dt) {
         if (isNetwork) { updateScale(p, q, 60, dt); v = d->n ? toScale(q, d->history[d->n - 1]) : 0; }
         if (fixedHeight(q, q->w) == 2) { drawTitle(p, q, color, 1); drawBar(p, q->c, q->f + 1, q->w, v, color); return; }
         wchar_t t[32];
-        swprintf(t, 32, q->item == D_DISK ? L"%ls %lc" : L"%ls", tr(q->item), towupper(dataCfg.drive[0]));
+        titleOf(q, t, 32);
         drawText(p, q->c, q->f, p->label, t, toneOf(p, color, 1));
         /* On the right, the details if any: "11.4 / 16 GB" says more than a percentage */
         const wchar_t *s = q->item == D_RAM || q->item == D_VRAM || q->item == D_DISK ? d->extra : d->text;
@@ -482,7 +488,7 @@ static Panel *newPanel(const LayoutCfg *v) {
     }
     p->axis = mix(v->background, colors[C_TEXT], 0.42f);
     for (int z = 0; z < N_ZONES; z++) readList(p, z);
-    p->label = (int)wcslen(tr(T_DISK)) + 2;
+    p->label = (int)wcslen(tr(T_DISK)) + (driveLetter(dataCfg.drive) ? 2 : 0);
     for (int i = 0; i < N_ITEMS; i++) if ((int)wcslen(tr(i)) > p->label) p->label = (int)wcslen(tr(i));
     sysUse(&dataCfg);
     return p;

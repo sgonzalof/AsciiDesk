@@ -1,5 +1,5 @@
 /* Clock with digits made of grains, which the wind blows apart and rebuilds every minute */
-#include "core.h"
+#include "platform.h"
 
 #define CELL_W 0.6f                     /* a column measures 0.6 rows */
 #define NC 24                           /* color levels */
@@ -73,29 +73,13 @@ static int createShapes(Clock *r, const Grid *g) {
     const int cellsW = (int)ceilf(letter * 0.66f / CELL_W), cellsH = (int)ceilf(r->digitH) + 2;
     const int w = (int)(cellsW * CELL_W * S + 0.5f), h = cellsH * S;
 
-    BITMAPINFO b = {0};
-    b.bmiHeader.biSize = sizeof b.bmiHeader;
-    b.bmiHeader.biWidth = w;
-    b.bmiHeader.biHeight = -h;
-    b.bmiHeader.biPlanes = 1;
-    b.bmiHeader.biBitCount = 32;
-    uint32_t *px = NULL;
-    HDC dc = CreateCompatibleDC(NULL);
-    HBITMAP bm = CreateDIBSection(dc, &b, DIB_RGB_COLORS, (void **)&px, NULL, 0);
-    int okay = bm != NULL;
+    Canvas b;
+    int okay = canvasCreate(&b, w, h, 0);
     if (okay) {
-        HGDIOBJ oldObj = SelectObject(dc, bm);
-        HFONT f = CreateFontW(-(int)(letter * S + 0.5f), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
-                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, VARIABLE_PITCH | FF_SWISS, r->cfg.font);
-        HGDIOBJ fv = SelectObject(dc, f);
-        SetTextAlign(dc, TA_CENTER | TA_BASELINE);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, RGB(255, 255, 255));
         for (int d = 0; d < 11 && okay; d++) {
             wchar_t symbol = d == 10 ? L':' : (wchar_t)(L'0' + d);
-            memset(px, 0, sizeof *px * w * h);
-            TextOutW(dc, w / 2, (int)((r->digitH + 1) * S), &symbol, 1);
-            GdiFlush();
+            canvasFill(&b, 0);
+            drawDigit(&b, symbol, (int)(letter * S + 0.5f), (int)((r->digitH + 1) * S), r->cfg.font);
             Dot *p = malloc(sizeof *p * cellsW * cellsH);
             int n = 0;
             if (!p) { okay = 0; break; }
@@ -104,18 +88,14 @@ static int createShapes(Clock *r, const Grid *g) {
                     int sum = 0, m = 0;
                     for (int y = fr * S; y < (fr + 1) * S; y += 2)
                         for (int x = (int)(c * CELL_W * S); x < (c + 1) * CELL_W * S && x < w; x++, m++)
-                            sum += px[y * w + x] & 255;
+                            sum += b.px[y * b.stride + x] & 255;
                     float v = m ? sum / (m * 255.0f) : 0;
                     if (v > 0.12f) p[n++] = (Dot){(int16_t)c, (int16_t)fr, v};
                 }
             r->shapes[d] = (Shape){p, n};
         }
-        SelectObject(dc, fv);
-        SelectObject(dc, oldObj);
-        DeleteObject(f);
-        DeleteObject(bm);
+        canvasDestroy(&b);
     }
-    DeleteDC(dc);
 
     /* Position of the five slots */
     const float step = letter * 0.62f, colonW = letter * 0.36f, total = step * 4 + colonW, adjust = (letter * 0.66f - step) / 2;
@@ -175,10 +155,10 @@ static void morph(Clock *r, const Grid *g, Slot *h, int symbol, int first) {
     }
 }
 
-static void setTime(Clock *r, const Grid *g, const SYSTEMTIME *s, int first) {
-    int h = s->wHour, changes = 0;
+static void setTime(Clock *r, const Grid *g, const TimeOfDay *s, int first) {
+    int h = s->hour, changes = 0;
     if (!r->cfg.h24) { h %= 12; if (!h) h = 12; }
-    const int shown[5] = {h / 10, h % 10, 10, s->wMinute / 10, s->wMinute % 10};
+    const int shown[5] = {h / 10, h % 10, 10, s->minute / 10, s->minute % 10};
     for (int i = 0; i < 5; i++) {
         if (r->slots[i].symbol == shown[i]) continue;
         if (!changes) { changes = 1; r->breeze = randf(0, 1) < 0.5f ? -1.0f : 1.0f; }
@@ -226,15 +206,6 @@ static void put(Grid *g, float x, float y, int what) {
     if (c >= 0 && c < g->cols && f >= 0 && f < g->rows) g->cells[f * g->cols + c] = (int16_t)what;
 }
 
-static void writeDate(Clock *r, const SYSTEMTIME *s) {
-    wchar_t day[48] = L"", month[48] = L"";
-    const wchar_t *loc = dateLocale();
-    GetDateFormatEx(loc, 0, s, L"dddd", day, 48, NULL);
-    if (!GetDateFormatEx(loc, DATE_MONTHDAY, s, NULL, month, 48, NULL)) GetDateFormatEx(loc, 0, s, L"d MMMM", month, 48, NULL);
-    swprintf(r->text, 96, L"%ls, %ls", day, month);
-    CharUpperW(r->text);
-}
-
 static void drawSeconds(Clock *r, Grid *g, int f, int middle, int sec, float dt) {
     int step = (int)((r->cfg.textWidth ? r->cfg.textWidth : g->cols * 0.6f) / 60);
     step = step < 1 ? 1 : step > 3 ? 3 : step;
@@ -251,7 +222,7 @@ static void drawSeconds(Clock *r, Grid *g, int f, int middle, int sec, float dt)
 
 void *clockCreate(const Grid *g, const ClockCfg *cfg) {
     Clock *r = calloc(1, sizeof *r);
-    SYSTEMTIME s;
+    TimeOfDay s;
     if (!r) return NULL;
     r->cfg = *cfg;
     for (int n = 0; n < NC; n++) {
@@ -276,23 +247,23 @@ void *clockCreate(const Grid *g, const ClockCfg *cfg) {
     r->breeze = 1;
     r->lastSecond = -1;
     r->spark = 9;
-    GetLocalTime(&s);
+    timeNow(&s);
     setTime(r, g, &s, 1);
     return r;
 }
 
 void clockAdvance(void *e, Grid *g, float dt) {
     Clock *r = e;
-    SYSTEMTIME s;
+    TimeOfDay s;
     if (dt > 0.1f) dt = 0.1f;           /* avoids jumps after a pause */
     r->animTime += dt;
-    GetLocalTime(&s);
-    const int sec = s.wSecond > 59 ? 59 : s.wSecond;
+    timeNow(&s);
+    const int sec = s.second > 59 ? 59 : s.second;
     if (sec != r->lastSecond) {
         r->lastSecond = sec;
         setTime(r, g, &s, 0);
         r->spark = 0;
-        if (r->cfg.date) writeDate(r, &s);
+        if (r->cfg.date) dateToday(r->text, 96, dateLocale());
     }
 
     const float width = g->cols * CELL_W;

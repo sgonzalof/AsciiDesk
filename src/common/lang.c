@@ -1,6 +1,7 @@
 /* Language of the text shown on the wallpapers. The menu, the settings and the code are in English.
- * To add a language: a row in LANGUAGES and a column of TEXT. Consolas must have its letters. */
-#include "core.h"
+ * To add a language: a row in LANGUAGES and a column of TEXT. Consolas and Menlo must have its letters. */
+#include "platform.h"
+#include <stdatomic.h>
 
 #define N_LANGUAGES 7
 static const struct { const wchar_t *id, *name, *locale; wchar_t decimal; } LANGUAGES[N_LANGUAGES] = {
@@ -51,23 +52,26 @@ static const wchar_t *const TEXT[N_TEXTS][N_LANGUAGES] = {
 };
 
 wchar_t language[MAX_TEXT + 1], oldLocale[MAX_TEXT + 1];
-static wchar_t locale[LOCALE_NAME_MAX_LENGTH];
-static volatile LONG current;           /* the reading thread uses it too */
+static wchar_t locale[MAX_LOCALE];
+static atomic_int current;              /* the reading thread uses it too */
+
+static wchar_t lower(wchar_t l) { return l >= L'A' && l <= L'Z' ? l + 32 : l; }
+static int isAuto(const wchar_t *l) { return lower(l[0]) == L'a' && lower(l[1]) == L'u' && lower(l[2]) == L't' && lower(l[3]) == L'o' && !l[4]; }
 
 static int find(const wchar_t *l) {
-    for (int i = 0; i < N_LANGUAGES; i++) if (!_wcsnicmp(l, LANGUAGES[i].id, 2) && (!l[2] || l[2] == L'-')) return i;
+    for (int i = 0; i < N_LANGUAGES; i++) if (lower(l[0]) == LANGUAGES[i].id[0] && lower(l[1]) == LANGUAGES[i].id[1] && (!l[2] || l[2] == L'-')) return i;
     return -1;
 }
 
 /* Decides the language from the settings: "auto", "es", or with a region, "en-GB" */
 void languageApply(void) {
     const wchar_t *l = *language ? language : *oldLocale ? oldLocale : L"auto";
-    if (!_wcsicmp(l, L"auto") || !IsValidLocaleName(l)) {
-        if (!GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH)) wcscpy(locale, L"en-US");
+    if (isAuto(l) || !isLocale(l)) {
+        if (!systemLocale(locale)) wcscpy(locale, L"en-US");
     } else if (!l[2] && find(l) >= 0) wcscpy(locale, LANGUAGES[find(l)].locale);
-    else swprintf(locale, LOCALE_NAME_MAX_LENGTH, L"%.80ls", l);
+    else swprintf(locale, MAX_LOCALE, L"%.80ls", l);
     int i = find(locale);
-    InterlockedExchange(&current, i < 0 ? 0 : i);  /* no translation: English, but the date stays in its language */
+    current = i < 0 ? 0 : i;  /* no translation: English, but the date stays in its language */
 }
 
 const wchar_t *tr(int id) { return TEXT[id][current]; }
@@ -75,9 +79,9 @@ wchar_t decimalMark(void) { return LANGUAGES[current].decimal; }
 const wchar_t *dateLocale(void) { return locale; }
 
 /* For the menu: 0 is automatic, then the languages. NULL after the last one */
-const wchar_t *languageName(int i) { return !i ? L"Automatic (same as Windows)" : i <= N_LANGUAGES ? LANGUAGES[i - 1].name : NULL; }
+const wchar_t *languageName(int i) { return !i ? AUTOMATIC_LANGUAGE : i <= N_LANGUAGES ? LANGUAGES[i - 1].name : NULL; }
 const wchar_t *languageId(int i) { return i ? LANGUAGES[i - 1].id : L"auto"; }
 int languageChosen(void) {
     const wchar_t *l = *language ? language : *oldLocale ? oldLocale : L"auto";
-    return !_wcsicmp(l, L"auto") || !IsValidLocaleName(l) ? 0 : find(l) + 1 ? find(l) + 1 : -1;
+    return isAuto(l) || !isLocale(l) ? 0 : find(l) + 1 ? find(l) + 1 : -1;
 }
