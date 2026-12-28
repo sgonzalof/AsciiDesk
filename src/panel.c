@@ -1,318 +1,323 @@
-/* Reloj con datos del PC. Dos vistas (columna y cabina) hechas con las mismas piezas:
- *   lista del .ini  ->  piezas (dato + forma)  ->  colocar  ->  pintar */
-#include "datos.h"
+/* Clock with system data. Two layouts (column and dashboard) made of the same pieces:
+ *   list in the .ini  ->  pieces (item + style)  ->  place  ->  paint */
+#include "sysdata.h"
 #include <wctype.h>
 
-#define MAX_PIEZAS 16                   /* por zona */
-#define NT 12                           /* tonos de cada color */
-enum { F_GRAFICA, F_LINEA, F_BARRA, F_CIFRA, F_TEXTO, F_NUCLEOS, N_FORMAS };
-enum { Z_IZQUIERDA, Z_DERECHA, Z_ABAJO, N_ZONAS };
-static const wchar_t *const FORMAS[N_FORMAS] = {L"grafica", L"linea", L"barra", L"cifra", L"texto", L"nucleos"};
+#define MAX_PIECES 16                   /* per zone */
+#define NT 12                           /* tones of each color */
+enum { F_GRAPH, F_LINE, F_BAR, F_NUMBER, F_TEXT, F_CORES, N_STYLES };
+enum { Z_LEFT, Z_RIGHT, Z_BOTTOM, N_ZONES };
+static const char *const STYLES[N_STYLES] = {"graph", "line", "bar", "number", "text", "cores"};
 
-/* ------------------------------- Ajustes ------------------------------- */
+/* ------------------------------- Settings ------------------------------- */
 
-static CfgDatos cfgDatos;
-enum { C_CPU, C_GPU, C_TEMP, C_RAM, C_BAJADA, C_SUBIDA, C_PING, C_DISCO, C_BATERIA, C_ENCENDIDO, C_AVISO, C_TEXTO, N_COLORES };
-static int colores[N_COLORES];
+static DataCfg dataCfg;
+enum { C_CPU, C_GPU, C_TEMP, C_RAM, C_DOWNLOAD, C_UPLOAD, C_PING, C_DISK, C_BATTERY, C_UPTIME, C_WARNING, C_TEXT, N_COLORS };
+static int colors[N_COLORS];
 
-const Ajuste AJUSTES_DATOS[] = {
-    {"cada", 'f', &cfgDatos.cada, "1", 0.5f, 60},
-    {"unidad", 't', cfgDatos.unidad, "C", 0, 0},
-    {"ping", 'm', cfgDatos.ping, "1.1.1.1", 0, 0},
-    {"avisoUso", 'f', &cfgDatos.avisoUso, "95", 1, 101},
-    {"avisoTemp", 'f', &cfgDatos.avisoTemp, "80", 20, 200},
-    {"avisoBateria", 'f', &cfgDatos.avisoBateria, "15", 0, 100},
-    {"colorCpu", 'c', &colores[C_CPU], "#ff9646", 0, 0},
-    {"colorGpu", 'c', &colores[C_GPU], "#ba8cff", 0, 0},
-    {"colorTemp", 'c', &colores[C_TEMP], "#ff6e8c", 0, 0},
-    {"colorRam", 'c', &colores[C_RAM], "#60beff", 0, 0},
-    {"colorBajada", 'c', &colores[C_BAJADA], "#6eec96", 0, 0},
-    {"colorSubida", 'c', &colores[C_SUBIDA], "#3cc8b4", 0, 0},
-    {"colorPing", 'c', &colores[C_PING], "#a0dc5a", 0, 0},
-    {"colorDisco", 'c', &colores[C_DISCO], "#fad260", 0, 0},
-    {"colorBateria", 'c', &colores[C_BATERIA], "#ff78c8", 0, 0},
-    {"colorEncendido", 'c', &colores[C_ENCENDIDO], "#b4c8c8", 0, 0},
-    {"colorAviso", 'c', &colores[C_AVISO], "#ff3228", 0, 0},
-    {"colorTexto", 'c', &colores[C_TEXTO], "#7c9090", 0, 0},
+const Setting DATA_SETTINGS[] = {
+    {"interval", 'f', &dataCfg.every, "1", 0.5f, 60},
+    {"drive", 't', dataCfg.drive, "C", 0, 0},
+    {"ping", 'm', dataCfg.ping, "1.1.1.1", 0, 0},
+    {"warnUsage", 'f', &dataCfg.warnUsage, "95", 1, 101},
+    {"warnTemp", 'f', &dataCfg.warnTemp, "80", 20, 200},
+    {"warnBattery", 'f', &dataCfg.warnBattery, "15", 0, 100},
+    {"colorCpu", 'c', &colors[C_CPU], "#ff9646", 0, 0},
+    {"colorGpu", 'c', &colors[C_GPU], "#ba8cff", 0, 0},
+    {"colorTemp", 'c', &colors[C_TEMP], "#ff6e8c", 0, 0},
+    {"colorRam", 'c', &colors[C_RAM], "#60beff", 0, 0},
+    {"colorDownload", 'c', &colors[C_DOWNLOAD], "#6eec96", 0, 0},
+    {"colorUpload", 'c', &colors[C_UPLOAD], "#3cc8b4", 0, 0},
+    {"colorPing", 'c', &colors[C_PING], "#a0dc5a", 0, 0},
+    {"colorDisk", 'c', &colors[C_DISK], "#fad260", 0, 0},
+    {"colorBattery", 'c', &colors[C_BATTERY], "#ff78c8", 0, 0},
+    {"colorUptime", 'c', &colors[C_UPTIME], "#b4c8c8", 0, 0},
+    {"colorWarning", 'c', &colors[C_WARNING], "#ff3228", 0, 0},
+    {"colorText", 'c', &colors[C_TEXT], "#7c9090", 0, 0},
     {0}
 };
 
-static const struct { const wchar_t *id, *titulo; int color, forma; } DATOS[N_DATOS] = {
-    [D_CPU] = {L"cpu", L"CPU", C_CPU, F_GRAFICA},
-    [D_NUCLEOS] = {L"nucleos", L"NÚCLEOS", C_CPU, F_NUCLEOS},
-    [D_RAM] = {L"ram", L"RAM", C_RAM, F_BARRA},
-    [D_GPU] = {L"gpu", L"GPU", C_GPU, F_GRAFICA},
-    [D_VRAM] = {L"vram", L"VRAM", C_GPU, F_BARRA},
-    [D_TEMPGPU] = {L"tempgpu", L"TEMP GPU", C_TEMP, F_LINEA},
-    [D_SENSOR] = {L"sensor", L"SENSOR", C_TEMP, F_LINEA},
-    [D_BAJADA] = {L"bajada", L"BAJADA", C_BAJADA, F_GRAFICA},
-    [D_SUBIDA] = {L"subida", L"SUBIDA", C_SUBIDA, F_GRAFICA},
-    [D_PING] = {L"ping", L"PING", C_PING, F_LINEA},
-    [D_DISCO] = {L"disco", L"DISCO", C_DISCO, F_BARRA},
-    [D_BATERIA] = {L"bateria", L"BATERÍA", C_BATERIA, F_BARRA},
-    [D_ENCENDIDO] = {L"encendido", L"ENCENDIDO", C_ENCENDIDO, F_TEXTO},
+static const struct { const char *id; int color, style; } ITEMS[N_ITEMS] = {
+    [D_CPU] = {"cpu", C_CPU, F_GRAPH},
+    [D_CORES] = {"cores", C_CPU, F_CORES},
+    [D_RAM] = {"ram", C_RAM, F_BAR},
+    [D_GPU] = {"gpu", C_GPU, F_GRAPH},
+    [D_VRAM] = {"vram", C_GPU, F_BAR},
+    [D_GPUTEMP] = {"gputemp", C_TEMP, F_LINE},
+    [D_SENSOR] = {"sensor", C_TEMP, F_LINE},
+    [D_DOWNLOAD] = {"download", C_DOWNLOAD, F_GRAPH},
+    [D_UPLOAD] = {"upload", C_UPLOAD, F_GRAPH},
+    [D_PING] = {"ping", C_PING, F_LINE},
+    [D_DISK] = {"disk", C_DISK, F_BAR},
+    [D_BATTERY] = {"battery", C_BATTERY, F_BAR},
+    [D_UPTIME] = {"uptime", C_UPTIME, F_TEXT},
 };
 
 typedef struct {
-    float fps, filas, ancho, altoGrafica, margen, margenAbajo;
-    int reloj, fondo;
-    wchar_t zona[N_ZONAS][MAX_LISTA + 1], lado[MAX_LETRAS + 1];
-} CfgVista;
+    float fps, rows, width, graphHeight, margin, bottomMargin;
+    int clock, background;
+    wchar_t zones[N_ZONES][MAX_LIST + 1], side[MAX_TEXT + 1];
+} LayoutCfg;
 
-static CfgVista columna, cabina;
+static LayoutCfg column, dashboard;
 
-static const Ajuste AJUSTES_COLUMNA[] = {
-    {"piezas", 'm', columna.zona[Z_DERECHA], "cpu:grafica, gpu:grafica, bajada:grafica, tempgpu:barra, ram:barra, disco:barra, bateria:barra", 0, 0},
-    {"lado", 't', columna.lado, "derecha", 0, 0},
-    {"ancho", 'f', &columna.ancho, "0.32", 0.15f, 1},
-    {"reloj", 'b', &columna.reloj, "1", 0, 0},
-    {"altoGrafica", 'f', &columna.altoGrafica, "7", 2, 40},
-    {"margen", 'f', &columna.margen, "5", 0, 200},
-    {"margenAbajo", 'f', &columna.margenAbajo, "5", 0, 60},
-    {"filas", 'f', &columna.filas, "70", 40, 200},
-    {"fps", 'f', &columna.fps, "24", 1, 60},
-    {"fondo", 'c', &columna.fondo, "#070b0c", 0, 0},
+static const Setting COLUMN_SETTINGS[] = {
+    {"items", 'm', column.zones[Z_RIGHT], "cpu:graph, gpu:graph, download:graph, gputemp:bar, ram:bar, disk:bar, battery:bar", 0, 0},
+    {"side", 't', column.side, "right", 0, 0},
+    {"width", 'f', &column.width, "0.32", 0.15f, 1},
+    {"clock", 'b', &column.clock, "1", 0, 0},
+    {"graphHeight", 'f', &column.graphHeight, "7", 2, 40},
+    {"margin", 'f', &column.margin, "5", 0, 200},
+    {"bottomMargin", 'f', &column.bottomMargin, "5", 0, 60},
+    {"rows", 'f', &column.rows, "70", 40, 200},
+    {"fps", 'f', &column.fps, "24", 1, 60},
+    {"background", 'c', &column.background, "#070b0c", 0, 0},
     {0}
 };
 
-static const Ajuste AJUSTES_CABINA[] = {
-    {"izquierda", 'm', cabina.zona[Z_IZQUIERDA], "cpu:grafica, gpu:grafica, ram:grafica", 0, 0},
-    {"derecha", 'm', cabina.zona[Z_DERECHA], "bajada:grafica, subida:grafica, ping:texto, sensor:linea", 0, 0},
-    {"abajo", 'm', cabina.zona[Z_ABAJO], "nucleos:nucleos, disco:barra, bateria:barra", 0, 0},
-    {"ancho", 'f', &cabina.ancho, "0.21", 0.1f, 0.4f},
-    {"reloj", 'b', &cabina.reloj, "1", 0, 0},
-    {"altoGrafica", 'f', &cabina.altoGrafica, "10", 2, 40},
-    {"margen", 'f', &cabina.margen, "4", 0, 200},
-    {"margenAbajo", 'f', &cabina.margenAbajo, "30", 0, 60},
-    {"filas", 'f', &cabina.filas, "90", 40, 200},
-    {"fps", 'f', &cabina.fps, "24", 1, 60},
-    {"fondo", 'c', &cabina.fondo, "#070b0c", 0, 0},
+static const Setting DASHBOARD_SETTINGS[] = {
+    {"left", 'm', dashboard.zones[Z_LEFT], "cpu:graph, gpu:graph, ram:graph", 0, 0},
+    {"right", 'm', dashboard.zones[Z_RIGHT], "download:graph, upload:graph, ping:text, sensor:line", 0, 0},
+    {"bottom", 'm', dashboard.zones[Z_BOTTOM], "cores:cores, disk:bar, battery:bar", 0, 0},
+    {"width", 'f', &dashboard.width, "0.21", 0.1f, 0.4f},
+    {"clock", 'b', &dashboard.clock, "1", 0, 0},
+    {"graphHeight", 'f', &dashboard.graphHeight, "10", 2, 40},
+    {"margin", 'f', &dashboard.margin, "4", 0, 200},
+    {"bottomMargin", 'f', &dashboard.bottomMargin, "30", 0, 60},
+    {"rows", 'f', &dashboard.rows, "90", 40, 200},
+    {"fps", 'f', &dashboard.fps, "24", 1, 60},
+    {"background", 'c', &dashboard.background, "#070b0c", 0, 0},
     {0}
 };
 
-/* -------------------------------- Piezas -------------------------------- */
+/* -------------------------------- Pieces -------------------------------- */
 
 typedef struct {
-    int dato, forma;                    /* dato -1: nombre que no existe */
-    int c, f, w, h;                     /* sitio; h = alto de la gráfica */
-    int puesta;
-    float suave, tope, cambio;          /* barra que se desliza, escala, y tiempo desde el último cambio */
-    wchar_t texto[32], antes[32], mal[24];
-} Pieza;
+    int item, style;                    /* item -1: unknown name */
+    int c, f, w, h;                     /* position; h = height of the graph */
+    int placed;
+    float smooth, limit, sinceChange;   /* sliding bar, scale, and time since the last change */
+    wchar_t text[32], prev[32], bad[24];
+} Piece;
 
-typedef struct { int c, f, w, h; } Caja;
+typedef struct { int c, f, w, h; } Box;
 
 typedef struct {
-    const CfgVista *v;
-    Rejilla *g;                         /* solo durante avanzar */
-    void *reloj;
-    Pieza p[N_ZONAS][MAX_PIEZAS];
-    int n[N_ZONAS];
-    Caja caja[N_ZONAS];
-    Datos d;
-    unsigned hay;                       /* qué datos había al colocar */
-    int tono[N_COLORES][NT], eje;
+    const LayoutCfg *v;
+    Grid *g;                            /* only during advance */
+    void *clock;
+    Piece p[N_ZONES][MAX_PIECES];
+    int n[N_ZONES];
+    Box boxes[N_ZONES];
+    SysData d;
+    unsigned available;                   /* which items were available when placing */
+    int tone[N_COLORS][NT], axis, label;  /* label: width of the titles next to a bar */
     float t;
 } Panel;
 
-static void leerLista(Panel *p, int z) {
-    wchar_t t[MAX_LISTA + 2] = {0};     /* con dos ceros al final */
-    wcscpy(t, p->v->zona[z]);
-    for (wchar_t *k = t + wcsspn(t, L", \t"), *sig; *k && p->n[z] < MAX_PIEZAS; k = sig + wcsspn(sig, L", \t")) {
-        sig = k + wcscspn(k, L", \t");
-        *sig++ = 0;
-        Pieza *q = &p->p[z][p->n[z]++];
-        wchar_t *forma = wcschr(k, L':');
-        if (forma) *forma++ = 0;
-        q->dato = -1;
-        q->cambio = 9;
-        for (int i = 0; i < N_DATOS; i++) if (!_wcsicmp(k, DATOS[i].id)) { q->dato = i; q->forma = DATOS[i].forma; }
-        if (q->dato < 0) { swprintf(q->mal, 24, L"%.20ls", k); q->forma = F_TEXTO; continue; }
-        if (forma && *forma) {
-            int cual = -1;
-            for (int i = 0; i < N_FORMAS; i++) if (!_wcsicmp(forma, FORMAS[i])) cual = i;
-            if (cual < 0) { q->dato = -1; q->forma = F_TEXTO; swprintf(q->mal, 24, L"%.20ls", forma); continue; }
-            q->forma = cual;
+static int isName(const wchar_t *w, const char *name) {
+    char t[32];
+    return WideCharToMultiByte(CP_UTF8, 0, w, -1, t, sizeof t, NULL, NULL) && !_stricmp(modernName(t), name);
+}
+
+static void readList(Panel *p, int z) {
+    wchar_t t[MAX_LIST + 2] = {0};      /* with two zeros at the end */
+    wcscpy(t, p->v->zones[z]);
+    for (wchar_t *k = t + wcsspn(t, L", \t"), *next; *k && p->n[z] < MAX_PIECES; k = next + wcsspn(next, L", \t")) {
+        next = k + wcscspn(k, L", \t");
+        *next++ = 0;
+        Piece *q = &p->p[z][p->n[z]++];
+        wchar_t *style = wcschr(k, L':');
+        if (style) *style++ = 0;
+        q->item = -1;
+        q->sinceChange = 9;
+        for (int i = 0; i < N_ITEMS; i++) if (isName(k, ITEMS[i].id)) { q->item = i; q->style = ITEMS[i].style; }
+        if (q->item < 0) { swprintf(q->bad, 24, L"%.20ls", k); q->style = F_TEXT; continue; }
+        if (style && *style) {
+            int which = -1;
+            for (int i = 0; i < N_STYLES; i++) if (isName(style, STYLES[i])) which = i;
+            if (which < 0) { q->item = -1; q->style = F_TEXT; swprintf(q->bad, 24, L"%.20ls", style); continue; }
+            q->style = which;
         }
-        if (q->forma == F_NUCLEOS && q->dato != D_NUCLEOS) q->forma = F_GRAFICA;
-        if (q->dato == D_ENCENDIDO && q->forma != F_CIFRA) q->forma = F_TEXTO;     /* no tiene escala */
+        if (q->style == F_CORES && q->item != D_CORES) q->style = F_GRAPH;
+        if (q->item == D_UPTIME && q->style != F_NUMBER) q->style = F_TEXT;  /* it has no scale */
     }
 }
 
-static int flexible(const Pieza *q) { return q->forma == F_GRAFICA || q->forma == F_LINEA || q->forma == F_NUCLEOS; }
-static int altoFijo(const Pieza *q, int w) {
-    switch (q->forma) {
-    case F_TEXTO: return 1;
-    case F_BARRA: return w >= 50 ? 1 : 2;
-    case F_CIFRA: return 8;
+static int isFlexible(const Piece *q) { return q->style == F_GRAPH || q->style == F_LINE || q->style == F_CORES; }
+static int fixedHeight(const Piece *q, int w) {
+    switch (q->style) {
+    case F_TEXT: return 1;
+    case F_BAR: return w >= 50 ? 1 : 2;
+    case F_NUMBER: return 8;
     }
-    return 3;                           /* título, eje y detalle; la gráfica va aparte */
+    return 3;                           /* title, axis and details; the graph is counted apart */
 }
-static int hueco(const Pieza *q) { return q->forma == F_TEXTO || q->forma == F_BARRA ? 1 : 2; }
+static int gapAfter(const Piece *q) { return q->style == F_TEXT || q->style == F_BAR ? 1 : 2; }
 
-/* Apila las piezas de una zona. Las gráficas se reparten lo que sobra; si no cabe todo, caen las últimas */
-static void apilar(Panel *p, int z) {
-    const Caja k = p->caja[z];
-    Pieza *q = p->p[z];
-    int n = p->n[z], flex, fijo, h = 0;
-    for (int i = 0; i < n; i++) q[i].puesta = 0;
+/* Stacks the pieces of a zone. Graphs share the space left; if not everything fits, the last ones are dropped */
+static void stack(Panel *p, int z) {
+    const Box k = p->boxes[z];
+    Piece *q = p->p[z];
+    int n = p->n[z], flex, fixed, h = 0;
+    for (int i = 0; i < n; i++) q[i].placed = 0;
     for (; n > 0; n--) {
-        flex = fijo = 0;
-        for (int i = 0, ult = -1; i < n; i++) {
-            if (q[i].dato >= 0 && !p->d.d[q[i].dato].hay) continue;
-            if (ult >= 0) fijo += hueco(&q[ult]);
-            fijo += altoFijo(&q[i], k.w);
-            flex += flexible(&q[i]);
-            ult = i;
+        flex = fixed = 0;
+        for (int i = 0, last = -1; i < n; i++) {
+            if (q[i].item >= 0 && !p->d.d[q[i].item].available) continue;
+            if (last >= 0) fixed += gapAfter(&q[last]);
+            fixed += fixedHeight(&q[i], k.w);
+            flex += isFlexible(&q[i]);
+            last = i;
         }
-        h = flex ? (k.h - fijo) / flex : 0;
-        if (flex ? h >= 2 : fijo <= k.h) break;
+        h = flex ? (k.h - fixed) / flex : 0;
+        if (flex ? h >= 2 : fixed <= k.h) break;
     }
-    if (h > (int)p->v->altoGrafica) h = (int)p->v->altoGrafica;
+    if (h > (int)p->v->graphHeight) h = (int)p->v->graphHeight;
     int f = k.f;
     for (int i = 0; i < n; i++) {
-        if (q[i].dato >= 0 && !p->d.d[q[i].dato].hay) continue;
-        q[i].puesta = 1;
+        if (q[i].item >= 0 && !p->d.d[q[i].item].available) continue;
+        q[i].placed = 1;
         q[i].c = k.c; q[i].f = f; q[i].w = k.w; q[i].h = h;
-        f += altoFijo(&q[i], k.w) + (flexible(&q[i]) ? h : 0) + hueco(&q[i]);
+        f += fixedHeight(&q[i], k.w) + (isFlexible(&q[i]) ? h : 0) + gapAfter(&q[i]);
     }
 }
 
-/* Lo mismo, pero una al lado de otra */
-static void alinear(Panel *p, int z) {
-    const Caja k = p->caja[z];
-    int n = 0, i = 0, caben = (k.w + 4) / 26;
+/* The same, but side by side */
+static void layRow(Panel *p, int z) {
+    const Box k = p->boxes[z];
+    int n = 0, i = 0, fits = (k.w + 4) / 26;
     for (int j = 0; j < p->n[z]; j++) {
-        Pieza *q = &p->p[z][j];
-        q->puesta = (q->dato < 0 || p->d.d[q->dato].hay) && n < caben;
-        n += q->puesta;
+        Piece *q = &p->p[z][j];
+        q->placed = (q->item < 0 || p->d.d[q->item].available) && n < fits;
+        n += q->placed;
     }
     if (!n) return;
     const int w = (k.w - 4 * (n - 1)) / n;
     for (int j = 0; j < p->n[z]; j++) {
-        Pieza *q = &p->p[z][j];
-        if (!q->puesta) continue;
+        Piece *q = &p->p[z][j];
+        if (!q->placed) continue;
         q->c = k.c + i++ * (w + 4);
         q->w = w;
         q->h = k.h - 3;
-        q->f = k.f + (flexible(q) ? 0 : (k.h - altoFijo(q, w)) / 2);
+        q->f = k.f + (isFlexible(q) ? 0 : (k.h - fixedHeight(q, w)) / 2);
     }
 }
 
-static void colocar(Panel *p) {
-    p->hay = 0;
-    for (int i = 0; i < N_DATOS; i++) if (p->d.d[i].hay) p->hay |= 1u << i;
-    apilar(p, Z_IZQUIERDA);
-    apilar(p, Z_DERECHA);
-    alinear(p, Z_ABAJO);
+static void place(Panel *p) {
+    p->available = 0;
+    for (int i = 0; i < N_ITEMS; i++) if (p->d.d[i].available) p->available |= 1u << i;
+    stack(p, Z_LEFT);
+    stack(p, Z_RIGHT);
+    layRow(p, Z_BOTTOM);
 }
 
-/* -------------------------------- Pintar -------------------------------- */
+/* -------------------------------- Painting -------------------------------- */
 
-static void pon(Panel *p, int c, int f, wchar_t l, int color) {
-    Rejilla *g = p->g;
-    if (c >= 0 && c < g->cols && f >= 0 && f < g->filas) g->celdas[f * g->cols + c] = (int16_t)glifo(l, color);
+static void put(Panel *p, int c, int f, wchar_t l, int color) {
+    Grid *g = p->g;
+    if (c >= 0 && c < g->cols && f >= 0 && f < g->rows) g->cells[f * g->cols + c] = (int16_t)glyph(l, color);
 }
 
-static int tono(const Panel *p, int color, float t) { return p->tono[color][(int)(limitar(t, 0, 1) * (NT - 1) + 0.5f)]; }
+static int toneOf(const Panel *p, int color, float t) { return p->tone[color][(int)(clampf(t, 0, 1) * (NT - 1) + 0.5f)]; }
 
-static unsigned revuelto(unsigned x) { x ^= x >> 15; x *= 0x2c1b3c6d; x ^= x >> 12; x *= 0x297a2d39; return x ^ x >> 15; }
+static unsigned scramble(unsigned x) { x ^= x >> 15; x *= 0x2c1b3c6d; x ^= x >> 12; x *= 0x297a2d39; return x ^ x >> 15; }
 
-static int texto(Panel *p, int c, int f, int max, const wchar_t *s, int color) {
+static int drawText(Panel *p, int c, int f, int max, const wchar_t *s, int color) {
     int n = 0;
-    for (; s[n] && n < max; n++) if (s[n] != L' ') pon(p, c + n, f, s[n], color);
+    for (; s[n] && n < max; n++) if (s[n] != L' ') put(p, c + n, f, s[n], color);
     return n;
 }
 
-/* Las cifras que cambian pasan un momento por letras al azar */
-static void valor(Panel *p, const Pieza *q, int der, int f, int max, int color) {
-    const int n = (int)wcslen(q->texto), m = (int)wcslen(q->antes);
+/* Digits that change flicker through random characters for a moment */
+static void drawValue(Panel *p, const Piece *q, int right, int f, int max, int color) {
+    const int n = (int)wcslen(q->text), m = (int)wcslen(q->prev);
     for (int i = 0; i < n && i < max; i++) {
-        wchar_t l = q->texto[n - 1 - i];
-        int otra = i >= m || q->antes[m - 1 - i] != l;
+        wchar_t l = q->text[n - 1 - i];
+        int differs = i >= m || q->prev[m - 1 - i] != l;
         if (l == L' ') continue;
-        if (otra && q->cambio < 0.12f + 0.05f * i) l = L"0123456789#%&*"[revuelto((unsigned)(p->t * 24) * 31 + (unsigned)(i + f * 64)) % 14];
-        pon(p, der - 1 - i, f, l, color);
+        if (differs && q->sinceChange < 0.12f + 0.05f * i) l = L"0123456789#%&*"[scramble((unsigned)(p->t * 24) * 31 + (unsigned)(i + f * 64)) % 14];
+        put(p, right - 1 - i, f, l, color);
     }
 }
 
-static void titulo(Panel *p, const Pieza *q, int color, int conValor) {
+static void drawTitle(Panel *p, const Piece *q, int color, int withValue) {
     wchar_t t[32];
-    swprintf(t, 32, q->dato == D_DISCO ? L"%ls %lc" : L"%ls", DATOS[q->dato].titulo, towupper(cfgDatos.unidad[0]));
-    int n = texto(p, q->c, q->f, q->w, t, tono(p, color, 1)), v = conValor ? (int)wcslen(q->texto) : 0;
+    swprintf(t, 32, q->item == D_DISK ? L"%ls %lc" : L"%ls", tr(q->item), towupper(dataCfg.drive[0]));
+    int n = drawText(p, q->c, q->f, q->w, t, toneOf(p, color, 1)), v = withValue ? (int)wcslen(q->text) : 0;
     if (v > q->w - n - 1) v = q->w - n - 1;
-    if (v > 0) valor(p, q, q->c + q->w, q->f, v, tono(p, color, 1));
-    for (int c = q->c + n + 1; c < q->c + q->w - v - (v > 0); c++) pon(p, c, q->f, L'.', p->eje);
+    if (v > 0) drawValue(p, q, q->c + q->w, q->f, v, toneOf(p, color, 1));
+    for (int c = q->c + n + 1; c < q->c + q->w - v - (v > 0); c++) put(p, c, q->f, L'.', p->axis);
 }
 
-/* Altura (0-1) de una lectura: en red y ping la escala se adapta a lo que se ve */
-static float aEscala(const Pieza *q, float v) {
-    switch (q->dato) {
-    case D_TEMPGPU: case D_SENSOR: return limitar((v - 20) / 80, 0, 1);
-    case D_BAJADA: case D_SUBIDA: case D_PING: return limitar(v / q->tope, 0, 1);
+/* Height (0-1) of a reading: for network and ping the scale adapts to what is visible */
+static float toScale(const Piece *q, float v) {
+    switch (q->item) {
+    case D_GPUTEMP: case D_SENSOR: return clampf((v - 20) / 80, 0, 1);
+    case D_DOWNLOAD: case D_UPLOAD: case D_PING: return clampf(v / q->limit, 0, 1);
     }
-    return limitar(v, 0, 1);
+    return clampf(v, 0, 1);
 }
 
-static void ajustarEscala(const Panel *p, Pieza *q, int w, float dt) {
-    const Dato *d = &p->d.d[q->dato];
-    float max = q->dato == D_PING ? 40 : 100 * 1024.0f;
-    for (int i = d->n > w ? d->n - w : 0; i < d->n; i++) if (d->historia[i] > max) max = d->historia[i];
+static void updateScale(const Panel *p, Piece *q, int w, float dt) {
+    const Reading *d = &p->d.d[q->item];
+    float max = q->item == D_PING ? 40 : 100 * 1024.0f;
+    for (int i = d->n > w ? d->n - w : 0; i < d->n; i++) if (d->history[i] > max) max = d->history[i];
     max *= 1.1f;
-    q->tope = q->tope <= 0 ? max : q->tope + (max - q->tope) * limitar(dt * 5, 0, 1);
+    q->limit = q->limit <= 0 ? max : q->limit + (max - q->limit) * clampf(dt * 5, 0, 1);
 }
 
-static void grafica(Panel *p, const Pieza *q, int c0, int f0, int w, int h, int color) {
-    static const wchar_t RELLENO[] = L":=+*", CRESTA[] = L"#%8@", PUNTA[] = L".-=+*";
-    const Dato *d = &p->d.d[q->dato];
+static void fillGraph(Panel *p, const Piece *q, int c0, int f0, int w, int h, int color) {
+    static const wchar_t FILL[] = L":=+*", CREST[] = L"#%8@", TIP[] = L".-=+*";
+    const Reading *d = &p->d.d[q->item];
     for (int i = 0; i < w; i++) {
-        const int j = d->n - w + i;     /* la última lectura, pegada a la derecha */
+        const int j = d->n - w + i;     /* the latest reading, on the right edge */
         if (j < 0) continue;
-        const float a = aEscala(q, d->historia[j]) * h;
-        const unsigned quien = (unsigned)(p->d.version - w + i);     /* cada columna conserva sus letras al desplazarse */
+        const float a = toScale(q, d->history[j]) * h;
+        const unsigned columnId = (unsigned)(p->d.version - w + i);  /* each column keeps its letters while it scrolls */
         for (int y = 0; y < h; y++) {
-            const float resto = a - y, luz = 0.12f + 0.55f * y / h;
-            if (resto >= 1) {
-                int cresta = resto < 2.2f;
-                pon(p, c0 + i, f0 + h - 1 - y, cresta ? CRESTA[revuelto(quien * 57 + y) & 3] : RELLENO[(int)limitar(4.0f * y / h, 0, 3)],
-                    tono(p, color, luz + (cresta ? 0.33f : 0)));
-            } else if (resto > 0.05f || !y) pon(p, c0 + i, f0 + h - 1 - y, PUNTA[(int)limitar(resto * 5, 0, 4)], tono(p, color, 0.9f));
+            const float rest = a - y, light = 0.12f + 0.55f * y / h;
+            if (rest >= 1) {
+                int crest = rest < 2.2f;
+                put(p, c0 + i, f0 + h - 1 - y, crest ? CREST[scramble(columnId * 57 + y) & 3] : FILL[(int)clampf(4.0f * y / h, 0, 3)],
+                    toneOf(p, color, light + (crest ? 0.33f : 0)));
+            } else if (rest > 0.05f || !y) put(p, c0 + i, f0 + h - 1 - y, TIP[(int)clampf(rest * 5, 0, 4)], toneOf(p, color, 0.9f));
         }
     }
 }
 
-static void linea(Panel *p, const Pieza *q, int c0, int f0, int w, int h, int color) {
-    const Dato *d = &p->d.d[q->dato];
-    int antes = -1;
+static void lineGraph(Panel *p, const Piece *q, int c0, int f0, int w, int h, int color) {
+    const Reading *d = &p->d.d[q->item];
+    int prev = -1;
     for (int i = 0; i < w; i++) {
         const int j = d->n - w + i;
         if (j < 0) continue;
-        const int y = (int)((1 - aEscala(q, d->historia[j])) * (h - 1) + 0.5f);
-        if (antes >= 0) for (int k = (antes < y ? antes : y) + 1; k < (antes > y ? antes : y); k++) pon(p, c0 + i, f0 + k, L'|', tono(p, color, 0.5f));
-        for (int k = y + 1; k < h; k++) if ((k + p->d.version + i) % 3 == 0 && k > antes) pon(p, c0 + i, f0 + k, L'.', tono(p, color, 0.12f));
-        pon(p, c0 + i, f0 + y, i == w - 1 ? L'@' : antes < 0 || antes == y ? L'=' : L'*', tono(p, color, 0.55f + 0.45f * i / w));
-        antes = y;
+        const int y = (int)((1 - toScale(q, d->history[j])) * (h - 1) + 0.5f);
+        if (prev >= 0) for (int k = (prev < y ? prev : y) + 1; k < (prev > y ? prev : y); k++) put(p, c0 + i, f0 + k, L'|', toneOf(p, color, 0.5f));
+        for (int k = y + 1; k < h; k++) if ((k + p->d.version + i) % 3 == 0 && k > prev) put(p, c0 + i, f0 + k, L'.', toneOf(p, color, 0.12f));
+        put(p, c0 + i, f0 + y, i == w - 1 ? L'@' : prev < 0 || prev == y ? L'=' : L'*', toneOf(p, color, 0.55f + 0.45f * i / w));
+        prev = y;
     }
 }
 
-static void eje(Panel *p, int c, int f, int w) {
-    for (int i = 0; i < w; i++) pon(p, c + i, f, (w - 1 - i) % 10 ? L'-' : L'+', p->eje);
+static void drawAxis(Panel *p, int c, int f, int w) {
+    for (int i = 0; i < w; i++) put(p, c + i, f, (w - 1 - i) % 10 ? L'-' : L'+', p->axis);
 }
 
-static void barra(Panel *p, int c, int f, int w, float v, int color) {
+static void drawBar(Panel *p, int c, int f, int w, float v, int color) {
     if (w < 4) return;
-    pon(p, c, f, L'[', p->tono[C_TEXTO][NT - 1]);
-    pon(p, c + w - 1, f, L']', p->tono[C_TEXTO][NT - 1]);
-    const float lleno = v * (w - 2);
+    put(p, c, f, L'[', p->tone[C_TEXT][NT - 1]);
+    put(p, c + w - 1, f, L']', p->tone[C_TEXT][NT - 1]);
+    const float filled = v * (w - 2);
     for (int i = 0; i < w - 2; i++) {
-        const float x = lleno - i;
-        if (x > 0.15f) pon(p, c + 1 + i, f, x >= 1 ? L'#' : L"-=+*"[(int)limitar(x * 4, 0, 3)], tono(p, color, 0.3f + 0.7f * i / (w - 2)));
-        else pon(p, c + 1 + i, f, L'.', p->eje);
+        const float x = filled - i;
+        if (x > 0.15f) put(p, c + 1 + i, f, x >= 1 ? L'#' : L"-=+*"[(int)clampf(x * 4, 0, 3)], toneOf(p, color, 0.3f + 0.7f * i / (w - 2)));
+        else put(p, c + 1 + i, f, L'.', p->axis);
     }
 }
 
-/* Cifras de 3x5 puntos; cada punto son dos letras */
-static int puntos(wchar_t l, uint16_t *q) {
+/* Digits of 3x5 dots; each dot is two letters wide */
+static int dotPattern(wchar_t l, uint16_t *q) {
     static const struct { wchar_t l; uint16_t q; int w; } P[] = {
         {L'0', 075557, 3}, {L'1', 026227, 3}, {L'2', 071747, 3}, {L'3', 071717, 3}, {L'4', 055711, 3}, {L'5', 074717, 3},
         {L'6', 074757, 3}, {L'7', 071122, 3}, {L'8', 075757, 3}, {L'9', 075717, 3}, {L'%', 051245, 3}, {L'-', 000700, 3},
@@ -323,214 +328,216 @@ static int puntos(wchar_t l, uint16_t *q) {
     return 1;
 }
 
-static int cifra(Panel *p, const Pieza *q, int max, const wchar_t *s, int color) {
+static int drawNumber(Panel *p, const Piece *q, int max, const wchar_t *s, int color) {
     int c = q->c;
     for (int i = 0; s[i]; i++) {
         uint16_t b;
-        const int w = puntos(s[i], &b);
+        const int w = dotPattern(s[i], &b);
         if (c + w * 2 > q->c + max) break;
         for (int y = 0; y < 5; y++) for (int x = 0; x < w * 2; x++) {
             if (!(b >> ((4 - y) * 3 + 2 - x / 2) & 1)) continue;
-            unsigned r = revuelto((unsigned)(c + x + y * 200) + (q->cambio < 0.25f ? (unsigned)(p->t * 20) * 977 : 0));
-            if (q->cambio < 0.25f && r % 3 == 0) pon(p, c + x, q->f + 2 + y, L".:*o"[r >> 8 & 3], tono(p, color, 0.5f));
-            else pon(p, c + x, q->f + 2 + y, L"#%@8"[r >> 4 & 3], tono(p, color, 1 - 0.12f * y));
+            unsigned r = scramble((unsigned)(c + x + y * 200) + (q->sinceChange < 0.25f ? (unsigned)(p->t * 20) * 977 : 0));
+            if (q->sinceChange < 0.25f && r % 3 == 0) put(p, c + x, q->f + 2 + y, L".:*o"[r >> 8 & 3], toneOf(p, color, 0.5f));
+            else put(p, c + x, q->f + 2 + y, L"#%@8"[r >> 4 & 3], toneOf(p, color, 1 - 0.12f * y));
         }
         c += w * 2 + 2;
     }
     return c - q->c;
 }
 
-static void nucleos(Panel *p, const Pieza *q, int color) {
-    static float suave[MAX_NUCLEOS];
-    const int n = p->d.nNucleos;
+static void drawCores(Panel *p, const Piece *q, int color) {
+    static float smooth[MAX_CORES];
+    const int n = p->d.nCores;
     if (!n) return;
-    const int grupo = (n * 2 + q->w - 1) / q->w, m = (n + grupo - 1) / grupo, paso = q->w / m;       /* si no caben, de dos en dos */
-    const int ancho = paso > 2 ? paso - 1 : 1, x0 = q->c + (q->w - paso * m + paso - ancho) / 2;
+    const int group = (n * 2 + q->w - 1) / q->w, m = (n + group - 1) / group, step = q->w / m;  /* if they do not fit, in groups */
+    const int width = step > 2 ? step - 1 : 1, x0 = q->c + (q->w - step * m + step - width) / 2;
     for (int i = 0; i < m; i++) {
         float v = 0;
-        for (int j = i * grupo; j < (i + 1) * grupo && j < n; j++) if (p->d.nucleos[j] > v) v = p->d.nucleos[j];
-        suave[i] += (v - suave[i]) * 0.2f;
-        const float a = suave[i] * q->h;
-        for (int y = 0; y < q->h; y++) for (int x = 0; x < ancho; x++) {
-            const float resto = a - y;
-            if (resto >= 1) pon(p, x0 + i * paso + x, q->f + q->h - y, L'#', tono(p, color, 0.25f + 0.75f * y / q->h));
-            else if (resto > 0.1f || !y) pon(p, x0 + i * paso + x, q->f + q->h - y, L".-=+*"[(int)limitar(resto * 5, 0, 4)], tono(p, color, 0.6f));
+        for (int j = i * group; j < (i + 1) * group && j < n; j++) if (p->d.cores[j] > v) v = p->d.cores[j];
+        smooth[i] += (v - smooth[i]) * 0.2f;
+        const float a = smooth[i] * q->h;
+        for (int y = 0; y < q->h; y++) for (int x = 0; x < width; x++) {
+            const float rest = a - y;
+            if (rest >= 1) put(p, x0 + i * step + x, q->f + q->h - y, L'#', toneOf(p, color, 0.25f + 0.75f * y / q->h));
+            else if (rest > 0.1f || !y) put(p, x0 + i * step + x, q->f + q->h - y, L".-=+*"[(int)clampf(rest * 5, 0, 4)], toneOf(p, color, 0.6f));
         }
     }
 }
 
-static void pintarPieza(Panel *p, Pieza *q, float dt) {
-    if (q->dato < 0) {
+static void paintPiece(Panel *p, Piece *q, float dt) {
+    if (q->item < 0) {
         wchar_t t[48];
-        swprintf(t, 48, L"NO CONOZCO \"%ls\"", q->mal);
-        texto(p, q->c, q->f, q->w, t, tono(p, C_AVISO, 1));
+        swprintf(t, 48, L"UNKNOWN: %ls", q->bad);
+        drawText(p, q->c, q->f, q->w, t, toneOf(p, C_WARNING, 1));
         return;
     }
-    const Dato *d = &p->d.d[q->dato];
-    const int color = d->aviso ? C_AVISO : DATOS[q->dato].color, gris = p->tono[C_TEXTO][NT - 1];
-    const wchar_t *nuevo = d->texto;
-    if (wcscmp(q->texto, nuevo)) { wcscpy(q->antes, q->texto); wcscpy(q->texto, nuevo); q->cambio = 0; }
-    q->cambio += dt;
-    q->suave += ((d->valor > 0 ? d->valor : 0) - q->suave) * limitar(dt * 6, 0, 1);
-    const int red = q->dato == D_BAJADA || q->dato == D_SUBIDA;
+    const Reading *d = &p->d.d[q->item];
+    const int color = d->warning ? C_WARNING : ITEMS[q->item].color, gray = p->tone[C_TEXT][NT - 1];
+    const wchar_t *newText = d->text;
+    if (wcscmp(q->text, newText)) { wcscpy(q->prev, q->text); wcscpy(q->text, newText); q->sinceChange = 0; }
+    q->sinceChange += dt;
+    q->smooth += ((d->value > 0 ? d->value : 0) - q->smooth) * clampf(dt * 6, 0, 1);
+    const int isNetwork = q->item == D_DOWNLOAD || q->item == D_UPLOAD;
 
-    switch (q->forma) {
-    case F_TEXTO: titulo(p, q, color, 1); return;
-    case F_BARRA: {
-        float v = q->suave;
-        if (red) { ajustarEscala(p, q, 60, dt); v = d->n ? aEscala(q, d->historia[d->n - 1]) : 0; }
-        if (altoFijo(q, q->w) == 2) { titulo(p, q, color, 1); barra(p, q->c, q->f + 1, q->w, v, color); return; }
+    switch (q->style) {
+    case F_TEXT: drawTitle(p, q, color, 1); return;
+    case F_BAR: {
+        float v = q->smooth;
+        if (isNetwork) { updateScale(p, q, 60, dt); v = d->n ? toScale(q, d->history[d->n - 1]) : 0; }
+        if (fixedHeight(q, q->w) == 2) { drawTitle(p, q, color, 1); drawBar(p, q->c, q->f + 1, q->w, v, color); return; }
         wchar_t t[32];
-        swprintf(t, 32, q->dato == D_DISCO ? L"%ls %lc" : L"%ls", DATOS[q->dato].titulo, towupper(cfgDatos.unidad[0]));
-        texto(p, q->c, q->f, 9, t, tono(p, color, 1));
-        /* A la derecha, el detalle si lo hay: "11,4 / 16 GB" dice más que el tanto por ciento */
-        const wchar_t *s = q->dato == D_RAM || q->dato == D_VRAM || q->dato == D_DISCO ? d->extra : d->texto;
+        swprintf(t, 32, q->item == D_DISK ? L"%ls %lc" : L"%ls", tr(q->item), towupper(dataCfg.drive[0]));
+        drawText(p, q->c, q->f, p->label, t, toneOf(p, color, 1));
+        /* On the right, the details if any: "11.4 / 16 GB" says more than a percentage */
+        const wchar_t *s = q->item == D_RAM || q->item == D_VRAM || q->item == D_DISK ? d->extra : d->text;
         const int n = (int)wcslen(s) < 16 ? (int)wcslen(s) : 16;
-        barra(p, q->c + 10, q->f, q->w - 27, v, color);
-        texto(p, q->c + q->w - n, q->f, 16, s, gris);
+        drawBar(p, q->c + p->label + 1, q->f, q->w - p->label - 18, v, color);
+        drawText(p, q->c + q->w - n, q->f, 16, s, gray);
         return;
     }
-    case F_CIFRA: {
-        titulo(p, q, color, 0);
-        const wchar_t *u = wcschr(d->texto, L' ');
-        if ((red || q->dato == D_PING) && u) { int n = (int)wcslen(u); texto(p, q->c + q->w - n, q->f, n, u, tono(p, color, 1)); }
-        const int usado = cifra(p, q, q->w, d->corto, color), libre = q->w - usado - 2;
-        if (d->n && libre >= 8) {       /* si sobra sitio, su gráfica al lado */
-            ajustarEscala(p, q, libre, dt);
-            grafica(p, q, q->c + q->w - libre, q->f + 2, libre, 5, color);
+    case F_NUMBER: {
+        drawTitle(p, q, color, 0);
+        const wchar_t *u = wcschr(d->text, L' ');
+        if ((isNetwork || q->item == D_PING) && u) { int n = (int)wcslen(u); drawText(p, q->c + q->w - n, q->f, n, u, toneOf(p, color, 1)); }
+        const int used = drawNumber(p, q, q->w, d->compact, color), freeSpace = q->w - used - 2;
+        if (d->n && freeSpace >= 8) {   /* if there is room, its graph next to it */
+            updateScale(p, q, freeSpace, dt);
+            fillGraph(p, q, q->c + q->w - freeSpace, q->f + 2, freeSpace, 5, color);
         }
-        texto(p, q->c, q->f + 7, q->w, d->extra, gris);
+        drawText(p, q->c, q->f + 7, q->w, d->extra, gray);
         return;
     }
     }
-    titulo(p, q, color, 1);
-    if (q->forma == F_NUCLEOS) nucleos(p, q, color);
+    drawTitle(p, q, color, 1);
+    if (q->style == F_CORES) drawCores(p, q, color);
     else {
-        ajustarEscala(p, q, q->w, dt);
-        (q->forma == F_LINEA ? linea : grafica)(p, q, q->c, q->f + 1, q->w, q->h, color);
+        updateScale(p, q, q->w, dt);
+        (q->style == F_LINE ? lineGraph : fillGraph)(p, q, q->c, q->f + 1, q->w, q->h, color);
     }
-    eje(p, q->c, q->f + q->h + 1, q->w);
-    int n = texto(p, q->c, q->f + q->h + 2, q->w, d->extra, gris);
-    if (red) {                          /* cuánto vale lo más alto de la gráfica */
+    drawAxis(p, q->c, q->f + q->h + 1, q->w);
+    int n = drawText(p, q->c, q->f + q->h + 2, q->w, d->extra, gray);
+    if (isNetwork) {                    /* what the top of the graph is worth */
         wchar_t t[24], s[40];
-        datosTamano(t, 24, q->tope);
-        swprintf(s, 40, L"TOPE %ls/s", t);
+        formatSize(t, 24, q->limit);
+        swprintf(s, 40, tr(T_PEAK), t);
         const int m = (int)wcslen(s);
-        if (n + m + 2 <= q->w) texto(p, q->c + q->w - m, q->f + q->h + 2, m, s, p->tono[C_TEXTO][NT / 2]);
+        if (n + m + 2 <= q->w) drawText(p, q->c + q->w - m, q->f + q->h + 2, m, s, p->tone[C_TEXT][NT / 2]);
     }
 }
 
-/* -------------------------------- Vistas -------------------------------- */
+/* -------------------------------- Layouts -------------------------------- */
 
-static void soltar(void *e) {
+static void destroy(void *e) {
     Panel *p = e;
     if (!p) return;
-    relojSoltar(p->reloj);
+    clockDestroy(p->clock);
     free(p);
 }
 
-/* Mete el reloj en una caja: los números, los segundos y la fecha. Devuelve las filas que ocupa */
-static int ponerReloj(Panel *p, const Rejilla *g, Caja k, int centrado) {
-    CfgReloj c = cfgReloj;
-    const int pie = (c.segundos ? 2 : 0) + (c.fecha ? 2 : 0) + 1;
-    float alto = k.w * 0.6f * 0.92f / 2.86f * 0.72f;                /* lo que da el ancho... */
-    const int tope = centrado ? k.h * 6 / 10 : k.h / 3;
-    if (alto > tope - pie) alto = (float)(tope - pie);              /* ...y lo que da el alto */
-    if (alto < 4) alto = 4;
-    const float y0 = (float)(k.f + (centrado ? (int)(k.h - alto - pie) / 2 : 0));
-    c.tamano = alto / g->filas;
-    c.centroX = (k.c + k.w / 2.0f) / g->cols;
-    c.centroY = (y0 + alto / 2) / g->filas;
-    c.anchoTexto = k.w;
-    c.sepSegundos = 2;
-    c.sepFecha = c.segundos ? 2 : 1;
-    p->reloj = relojCrear(g, &c);
-    return (int)ceilf(alto) + pie + 1;
+/* Fits the clock in a box: digits, seconds and date. Returns the rows it takes */
+static int placeClock(Panel *p, const Grid *g, Box k, int centered) {
+    ClockCfg c = clockCfg;
+    const int footer = (c.seconds ? 2 : 0) + (c.date ? 2 : 0) + 1;
+    float height = k.w * 0.6f * 0.92f / 2.86f * 0.72f;  /* what the width allows... */
+    const int limit = centered ? k.h * 6 / 10 : k.h / 3;
+    if (height > limit - footer) height = (float)(limit - footer);  /* ...and what the height allows */
+    if (height < 4) height = 4;
+    const float y0 = (float)(k.f + (centered ? (int)(k.h - height - footer) / 2 : 0));
+    c.size = height / g->rows;
+    c.centerX = (k.c + k.w / 2.0f) / g->cols;
+    c.centerY = (y0 + height / 2) / g->rows;
+    c.textWidth = k.w;
+    c.secondsGap = 2;
+    c.dateGap = c.seconds ? 2 : 1;
+    p->clock = clockCreate(g, &c);
+    return (int)ceilf(height) + footer + 1;
 }
 
-static Panel *nuevo(const CfgVista *v) {
+static Panel *newPanel(const LayoutCfg *v) {
     Panel *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->v = v;
-    for (int c = 0; c < N_COLORES; c++) for (int i = 0; i < NT; i++) {
+    for (int c = 0; c < N_COLORS; c++) for (int i = 0; i < NT; i++) {
         float t = (float)i / (NT - 1);
-        p->tono[c][i] = t < 0.75f ? mezclar(v->fondo, colores[c], 0.22f + 0.78f * t / 0.75f) : mezclar(colores[c], 0xffffff, (t - 0.75f) * (c == C_TEXTO ? 0 : 1.2f));
+        p->tone[c][i] = t < 0.75f ? mix(v->background, colors[c], 0.22f + 0.78f * t / 0.75f) : mix(colors[c], 0xffffff, (t - 0.75f) * (c == C_TEXT ? 0 : 1.2f));
     }
-    p->eje = mezclar(v->fondo, colores[C_TEXTO], 0.42f);
-    for (int z = 0; z < N_ZONAS; z++) leerLista(p, z);
-    datosUsar(&cfgDatos);
+    p->axis = mix(v->background, colors[C_TEXT], 0.42f);
+    for (int z = 0; z < N_ZONES; z++) readList(p, z);
+    p->label = (int)wcslen(tr(T_DISK)) + 2;
+    for (int i = 0; i < N_ITEMS; i++) if ((int)wcslen(tr(i)) > p->label) p->label = (int)wcslen(tr(i));
+    sysUse(&dataCfg);
     return p;
 }
 
-static void *crearColumna(const Rejilla *g) {
-    Panel *p = nuevo(&columna);
+static void *createColumn(const Grid *g) {
+    Panel *p = newPanel(&column);
     if (!p) return NULL;
-    const int m = (int)columna.margen;
-    int w = (int)(g->cols * columna.ancho);
+    const int m = (int)column.margin;
+    int w = (int)(g->cols * column.width);
     if (w < 60) w = 60;
     if (w > g->cols - m - 1) w = g->cols - m - 1;
     if (w < 20) w = 20;
-    Caja k = {_wcsicmp(columna.lado, L"izquierda") ? g->cols - m - w : m, 3, w, g->filas - 3 - (int)columna.margenAbajo};
-    if (columna.reloj) {
-        int n = ponerReloj(p, g, k, 0) + 1;
-        if (!p->reloj) { soltar(p); return NULL; }
+    Box k = {!isName(column.side, "left") ? g->cols - m - w : m, 3, w, g->rows - 3 - (int)column.bottomMargin};
+    if (column.clock) {
+        int n = placeClock(p, g, k, 0) + 1;
+        if (!p->clock) { destroy(p); return NULL; }
         k.f += n; k.h -= n;
     }
-    p->caja[Z_DERECHA] = k;
+    p->boxes[Z_RIGHT] = k;
     return p;
 }
 
-static void *crearCabina(const Rejilla *g) {
-    Panel *p = nuevo(&cabina);
+static void *createDashboard(const Grid *g) {
+    Panel *p = newPanel(&dashboard);
     if (!p) return NULL;
-    const int m = (int)cabina.margen, alto = g->filas - 3 - (int)cabina.margenAbajo;
-    int w = (int)(g->cols * cabina.ancho);
+    const int m = (int)dashboard.margin, height = g->rows - 3 - (int)dashboard.bottomMargin;
+    int w = (int)(g->cols * dashboard.width);
     if (w < 28) w = 28;
-    const int wi = p->n[Z_IZQUIERDA] ? w : 0, wd = p->n[Z_DERECHA] ? w : 0;
-    Caja centro = {m + wi + (wi ? 5 : 0), 3, 0, alto};
-    centro.w = g->cols - m - wd - (wd ? 5 : 0) - centro.c;
-    /* Lo de abajo: alto si lleva alguna gráfica, bajo si son solo barras */
+    const int wi = p->n[Z_LEFT] ? w : 0, wd = p->n[Z_RIGHT] ? w : 0;
+    Box center = {m + wi + (wi ? 5 : 0), 3, 0, height};
+    center.w = g->cols - m - wd - (wd ? 5 : 0) - center.c;
+    /* The bottom zone: tall if it has any graph, short if there are only bars */
     int ha = 0;
-    for (int i = 0; i < p->n[Z_ABAJO]; i++) {
-        const Pieza *q = &p->p[Z_ABAJO][i];
-        int h = altoFijo(q, 30) + (flexible(q) ? 5 : 0);
+    for (int i = 0; i < p->n[Z_BOTTOM]; i++) {
+        const Piece *q = &p->p[Z_BOTTOM][i];
+        int h = fixedHeight(q, 30) + (isFlexible(q) ? 5 : 0);
         if (h > ha) ha = h;
     }
-    if (centro.w >= 64) {
-        p->caja[Z_IZQUIERDA] = (Caja){m, 3, wi, alto};
-        p->caja[Z_DERECHA] = (Caja){g->cols - m - wd, 3, wd, alto};
-        p->caja[Z_ABAJO] = (Caja){centro.c, 3 + alto - ha, centro.w, ha};
-        centro.h -= ha + (ha ? 2 : 0);
-    } else {                            /* pantalla vertical: el reloj arriba y los laterales debajo */
-        const int total = g->cols - 2 * m, mitad = wi && wd ? (total - 5) / 2 : total, hr = cabina.reloj ? alto / 3 : 0;
-        centro = (Caja){m, 3, total, hr};
-        p->caja[Z_ABAJO] = (Caja){m, 3 + alto - ha, total, ha};
-        const Caja lat = {m, 3 + hr, mitad, alto - hr - ha - (ha ? 2 : 0)};
-        p->caja[Z_IZQUIERDA] = p->caja[Z_DERECHA] = lat;
-        if (wi) p->caja[Z_DERECHA].c = m + total - mitad;
+    if (center.w >= 64) {
+        p->boxes[Z_LEFT] = (Box){m, 3, wi, height};
+        p->boxes[Z_RIGHT] = (Box){g->cols - m - wd, 3, wd, height};
+        p->boxes[Z_BOTTOM] = (Box){center.c, 3 + height - ha, center.w, ha};
+        center.h -= ha + (ha ? 2 : 0);
+    } else {                            /* portrait screen: clock on top, side panels below */
+        const int total = g->cols - 2 * m, half = wi && wd ? (total - 5) / 2 : total, hr = dashboard.clock ? height / 3 : 0;
+        center = (Box){m, 3, total, hr};
+        p->boxes[Z_BOTTOM] = (Box){m, 3 + height - ha, total, ha};
+        const Box sidePanel = {m, 3 + hr, half, height - hr - ha - (ha ? 2 : 0)};
+        p->boxes[Z_LEFT] = p->boxes[Z_RIGHT] = sidePanel;
+        if (wi) p->boxes[Z_RIGHT].c = m + total - half;
     }
-    if (cabina.reloj) {
-        ponerReloj(p, g, centro, 1);
-        if (!p->reloj) { soltar(p); return NULL; }
+    if (dashboard.clock) {
+        placeClock(p, g, center, 1);
+        if (!p->clock) { destroy(p); return NULL; }
     }
     return p;
 }
 
-static void avanzar(void *e, Rejilla *g, float dt, double t) {
+static void advance(void *e, Grid *g, float dt, double t) {
     Panel *p = e;
-    unsigned hay = 0;
+    unsigned available = 0;
     (void)t;
     p->g = g;
     p->t += dt;
-    if (p->reloj) relojAvanzar(p->reloj, g, dt);
-    datosCopiar(&p->d);
-    if (p->d.version < 2) return;       /* el uso se mide entre dos lecturas */
-    for (int i = 0; i < N_DATOS; i++) if (p->d.d[i].hay) hay |= 1u << i;
-    if (hay != p->hay) colocar(p);
-    for (int z = 0; z < N_ZONAS; z++) for (int i = 0; i < p->n[z]; i++) if (p->p[z][i].puesta) pintarPieza(p, &p->p[z][i], dt);
+    if (p->clock) clockAdvance(p->clock, g, dt);
+    sysCopy(&p->d);
+    if (p->d.version < 2) return;       /* usage is measured between two readings */
+    for (int i = 0; i < N_ITEMS; i++) if (p->d.d[i].available) available |= 1u << i;
+    if (available != p->available) place(p);
+    for (int z = 0; z < N_ZONES; z++) for (int i = 0; i < p->n[z]; i++) if (p->p[z][i].placed) paintPiece(p, &p->p[z][i], dt);
 }
 
-const Fondo COLUMNA = {"columna", L"Reloj con datos: columna", AJUSTES_COLUMNA, &columna.fps, &columna.filas, &columna.fondo, NULL, crearColumna, avanzar, soltar};
-const Fondo CABINA = {"cabina", L"Reloj con datos: cabina", AJUSTES_CABINA, &cabina.fps, &cabina.filas, &cabina.fondo, NULL, crearCabina, avanzar, soltar};
+const Wallpaper COLUMN = {"column", L"Data column", COLUMN_SETTINGS, &column.fps, &column.rows, &column.background, NULL, createColumn, advance, destroy};
+const Wallpaper DASHBOARD = {"dashboard", L"Dashboard", DASHBOARD_SETTINGS, &dashboard.fps, &dashboard.rows, &dashboard.background, NULL, createDashboard, advance, destroy};
 
-void diagnosticar(void) { datosUsar(&cfgDatos); datosDiagnostico(); }
+void runDiagnostics(void) { sysUse(&dataCfg); sysDiagnostics(); }

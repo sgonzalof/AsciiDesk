@@ -3,10 +3,10 @@
 set -e
 cd "$(dirname "$0")/src"
 mkdir -p ../build
-x86_64-w64-mingw32-windres fondos.rc -O coff -o ../build/fondos.res
+x86_64-w64-mingw32-windres asciidesk.rc -O coff -o ../build/asciidesk.res
 x86_64-w64-mingw32-gcc -std=c11 -O3 -ffast-math -Wall -Wextra -s -static -municode -mwindows \
-    nucleo.c donut.c reloj.c panel.c datos.c ../build/fondos.res -o ../build/fondos.exe \
+    core.c donut.c clock.c panel.c sysdata.c lang.c compat.c ../build/asciidesk.res -o ../build/asciidesk.exe \
     -ldwmapi -lwtsapi32 -lpdh -liphlpapi
-rm ../build/fondos.res
-[ -f ../build/fondos.ini ] || cp fondos.ini ../build/
-echo "Done: build/fondos.exe"
+rm ../build/asciidesk.res
+[ -f ../build/asciidesk.ini ] || cp asciidesk.ini ../build/
+echo "Done: build/asciidesk.exe"

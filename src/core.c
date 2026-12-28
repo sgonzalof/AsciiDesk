@@ -1,0 +1,850 @@
+/* AsciiDesk: animated ASCII wallpapers for Windows, in C and without a browser.
+ *
+ *   settings   ->  asciidesk.ini, next to the program (built-in defaults if missing)
+ *   wallpaper  ->  donut.c, clock.c, panel.c: decide which letter goes in each cell
+ *   drawing    ->  copies to the window only the letters that changed
+ *   window     ->  sits behind the desktop icons
+ *   pausing    ->  computes nothing while the wallpaper is not visible
+ *
+ * Usage: asciidesk.exe                   shows the last wallpaper chosen (menu in the tray icon)
+ *        asciidesk.exe clock             shows that wallpaper
+ *        asciidesk.exe --window clock    opens it in a normal window, for testing
+ *        --demo                          sample data for the layouts with system data
+ */
+#include "core.h"
+#include <shellapi.h>
+#include <dwmapi.h>
+#include <wtsapi32.h>
+
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
+#endif
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+#define MAX_VIEWS 8
+#define MAX_GLYPHS 4095
+#define PER_ROW 64                      /* letters per row in the atlas */
+#define WM_TRAY (WM_APP + 1)
+enum { M_PAUSE = 1, M_SETTINGS, M_RELOAD, M_STARTUP, M_QUIT, M_DIAGNOSTICS, M_WALLPAPER = 100, M_LANGUAGE = 200 };
+
+static const wchar_t *APP_NAME = L"AsciiDesk";
+static const wchar_t *KEY_RUN = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const wchar_t *KEY_APP = L"Software\\AsciiDesk";
+
+static const Wallpaper *const WALLPAPERS[] = {&DONUT, &CLOCK, &COLUMN, &DASHBOARD};
+#define N_WALLPAPERS ((int)(sizeof WALLPAPERS / sizeof *WALLPAPERS))
+static const Wallpaper *wallpaper;
+int demo;
+
+/* ------------------------------ Settings ------------------------------ */
+
+static int allMonitors, pauseOnBattery;
+static const Setting GENERAL[] = {
+    {"allMonitors", 'b', &allMonitors, "1", 0, 0},
+    {"pauseOnBattery", 'b', &pauseOnBattery, "0", 0, 0},
+    {"language", 't', language, "", 0, 0},
+    {0}
+};
+
+static void iniPath(wchar_t *r) {
+    GetModuleFileNameW(NULL, r, MAX_PATH);
+    wchar_t *b = wcsrchr(r, L'\\');
+    wcscpy(b ? b + 1 : r, L"asciidesk.ini");
+}
+
+/* If a value makes no sense, the previous one stays */
+static void assign(const Setting *a, const char *v) {
+    char t[MAX_TEXT + 1], *end;
+    int n = 0;
+    switch (a->type) {
+    case 'f': case 'b': {
+        snprintf(t, sizeof t, "%s", v);
+        for (char *p = t; *p; p++) if (*p == ',') *p = '.';  /* accepts a decimal comma or point */
+        float x = strtof(t, &end);
+        if (a->type == 'f') { if (end != t) *(float *)a->target = clampf(x, a->min, a->max); }
+        else if (end != t) *(int *)a->target = x != 0;
+        else if (!_stricmp(t, "true") || !_stricmp(t, "si")) *(int *)a->target = 1;
+        else if (!_stricmp(t, "false") || !_stricmp(t, "no")) *(int *)a->target = 0;
+        break;
+    }
+    case 'c': {
+        if (*v == '#') v++;
+        long x = strtol(v, &end, 16);
+        if (end - v == 6) *(int *)a->target = (int)x;
+        break;
+    }
+    case 'l':                           /* printable ASCII only */
+        for (; *v && n < MAX_TEXT; v++) if (*v >= 32 && *v < 127) t[n++] = *v;
+        t[n] = 0;
+        if (n) memcpy(a->target, t, n + 1);
+        break;
+    case 't': {
+        wchar_t w[MAX_TEXT + 1];
+        if (*v && MultiByteToWideChar(CP_UTF8, 0, v, -1, w, MAX_TEXT + 1)) wcscpy(a->target, w);
+        break;
+    }
+    case 'm':
+        if (!MultiByteToWideChar(CP_UTF8, 0, v, -1, a->target, MAX_LIST + 1)) *(wchar_t *)a->target = 0;
+        break;
+    }
+}
+
+static const Setting *section(const char *id) {
+    if (!strcmp(id, "general")) return GENERAL;
+    if (!strcmp(id, "data")) return DATA_SETTINGS;
+    for (int i = 0; i < N_WALLPAPERS; i++) if (!strcmp(id, WALLPAPERS[i]->id)) return WALLPAPERS[i]->settings;
+    return NULL;
+}
+
+static void readFile(void) {
+    wchar_t r[MAX_PATH + 16];
+    char l[512];
+    const Setting *s = NULL;
+    language[0] = oldLocale[0] = 0;
+    for (const Setting *a = GENERAL; a->key; a++) assign(a, a->fallback);
+    for (const Setting *a = DATA_SETTINGS; a->key; a++) assign(a, a->fallback);
+    for (int i = 0; i < N_WALLPAPERS; i++) for (const Setting *a = WALLPAPERS[i]->settings; a->key; a++) assign(a, a->fallback);
+    iniPath(r);
+    FILE *f = _wfopen(r, L"rb");
+    if (!f) return;
+    while (fgets(l, sizeof l, f)) {
+        char *k = l, *v, *end;
+        if (!strncmp(k, "\xEF\xBB\xBF", 3)) k += 3;
+        while (*k == ' ' || *k == '\t') k++;
+        if (*k == '[') {
+            if ((end = strchr(k, ']'))) { *end = 0; s = section(modernName(k + 1)); }
+            continue;
+        }
+        v = strchr(k, '=');
+        if (!s || !v || *k == ';' || *k == '#') continue;
+        for (end = v; end > k && (end[-1] == ' ' || end[-1] == '\t'); end--) {}
+        *end = 0;
+        for (v++; *v == ' ' || *v == '\t'; v++) {}
+        if (*v == '"') {                /* anything goes between quotes, even ; */
+            end = strchr(++v, '"');
+            if (!end) continue;
+        } else {
+            end = v + strcspn(v, ";\r\n");
+            while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        }
+        *end = 0;
+        const char *name = modernName(k);
+        for (const Setting *a = s; a->key; a++) if (!strcmp(a->key, name)) assign(a, v);
+    }
+    fclose(f);
+}
+
+static void readSettings(void) { readFile(); languageApply(); }
+
+/* If asciidesk.ini is missing, create it from the copy embedded in the program */
+static void createIni(void) {
+    wchar_t r[MAX_PATH + 16];
+    HRSRC h = FindResourceW(NULL, MAKEINTRESOURCEW(2), (LPCWSTR)RT_RCDATA);
+    HGLOBAL g = h ? LoadResource(NULL, h) : NULL;
+    iniPath(r);
+    HANDLE f = g ? CreateFileW(r, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL) : INVALID_HANDLE_VALUE;  /* never overwrites an existing one */
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD written;
+    WriteFile(f, LockResource(g), SizeofResource(NULL, h), &written, NULL);
+    CloseHandle(f);
+}
+
+/* Has asciidesk.ini been saved since the last check? */
+static int iniChanged(void) {
+    static FILETIME prev;
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    wchar_t r[MAX_PATH + 16];
+    iniPath(r);
+    if (!GetFileAttributesExW(r, GetFileExInfoStandard, &d) || !CompareFileTime(&d.ftLastWriteTime, &prev)) return 0;
+    prev = d.ftLastWriteTime;
+    return 1;
+}
+
+/* Changes one setting of [general] in asciidesk.ini and leaves the rest of the file as it is */
+static int writeGeneral(const char *key, const char *value) {
+    wchar_t path[MAX_PATH + 16], temp[MAX_PATH + 24];
+    char *b = NULL;
+    long n = 0;
+    int okay = 0;
+    createIni();
+    iniPath(path);
+    swprintf(temp, MAX_PATH + 24, L"%ls.tmp", path);
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return 0;
+    if (!fseek(f, 0, SEEK_END) && (n = ftell(f)) >= 0 && n < 1 << 20 && (b = calloc(n + 1, 1))) {
+        rewind(f);
+        okay = fread(b, 1, n, f) == (size_t)n;
+    }
+    fclose(f);
+    /* Find the section, and the old value inside it: [from, to) is what gets replaced */
+    char *section = NULL, *from = NULL, *to = NULL;
+    for (char *l = b; okay && *l; ) {
+        char *end = l + strcspn(l, "\n"), *k = l;
+        if (!strncmp(k, "\xEF\xBB\xBF", 3)) k += 3;
+        k += strspn(k, " \t");
+        if (*k == '[') {
+            if (section) break;
+            if (!strncmp(k, "[general]", 9)) section = *end ? end + 1 : end;
+        } else if (section && !strncmp(k, key, strlen(key)) && k[strlen(key) + strspn(k + strlen(key), " \t")] == '=') {
+            from = strchr(k, '=') + 1;
+            from += strspn(from, " \t");
+            to = from + strcspn(from, ";\r\n");
+            while (to > from && (to[-1] == ' ' || to[-1] == '\t')) to--;
+            break;
+        }
+        l = *end ? end + 1 : end;
+    }
+    if (okay && (f = _wfopen(temp, L"wb"))) {
+        if (from) {
+            fwrite(b, 1, from - b, f);
+            fputs(value, f);
+            /* keep the comment in its column */
+            int extra = (int)strlen(value) - (int)(to - from), pad = (int)strspn(to, " ");
+            for (int i = extra; i < 0; i++) if (to[pad] == ';') fputc(' ', f);
+            if (extra > 0 && to[pad] == ';') to += extra < pad - 1 ? extra : pad > 1 ? pad - 1 : 0;
+            fwrite(to, 1, b + n - to, f);
+        } else if (section) {
+            fwrite(b, 1, section - b, f);
+            fprintf(f, "%s = %s\r\n", key, value);
+            fwrite(section, 1, b + n - section, f);
+        } else {
+            fprintf(f, "[general]\r\n%s = %s\r\n\r\n", key, value);
+            char *start = !strncmp(b, "\xEF\xBB\xBF", 3) ? b + 3 : b;
+            fwrite(start, 1, b + n - start, f);
+        }
+        okay = !ferror(f);
+        okay = !fclose(f) && okay && MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING);
+        if (!okay) DeleteFileW(temp);
+    } else okay = 0;
+    free(b);
+    return okay;
+}
+
+static const Wallpaper *findWallpaper(const wchar_t *id) {
+    char t[32];
+    if (!WideCharToMultiByte(CP_UTF8, 0, id, -1, t, sizeof t, NULL, NULL)) return NULL;
+    for (int i = 0; i < N_WALLPAPERS; i++) if (!_stricmp(modernName(t), WALLPAPERS[i]->id)) return WALLPAPERS[i];
+    return NULL;
+}
+
+/* The chosen wallpaper is remembered in the registry */
+static const Wallpaper *savedWallpaper(void) {
+    wchar_t v[32];
+    DWORD n = sizeof v;
+    if (RegGetValueW(HKEY_CURRENT_USER, KEY_APP, L"Wallpaper", RRF_RT_REG_SZ, NULL, v, &n) != ERROR_SUCCESS) {
+        n = sizeof v;                   /* where the first versions kept it */
+        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\ASCII-WP", L"Fondo", RRF_RT_REG_SZ, NULL, v, &n) != ERROR_SUCCESS) return NULL;
+    }
+    return findWallpaper(v);
+}
+
+static void saveWallpaper(void) {
+    wchar_t v[32];
+    int n = MultiByteToWideChar(CP_UTF8, 0, wallpaper->id, -1, v, 32);
+    if (n) RegSetKeyValueW(HKEY_CURRENT_USER, KEY_APP, L"Wallpaper", REG_SZ, v, (DWORD)n * sizeof *v);
+}
+
+float randf(float a, float b) {
+    static uint32_t s;
+    if (!s) { LARGE_INTEGER c; QueryPerformanceCounter(&c); s = (uint32_t)c.QuadPart | 1; }
+    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+    return a + (b - a) * (float)(s >> 8) / 16777216.0f;
+}
+
+/* ------------------------------- View ------------------------------- */
+
+/* One per monitor */
+typedef struct {
+    HWND window;
+    RECT screen;                        /* in desktop coordinates */
+    HMONITOR monitor;
+    Grid r;
+    int16_t *prev;                      /* cells of the previous frame */
+    void *state;                        /* whatever the wallpaper needs to remember */
+    HDC dcBuffer, dcAtlas;
+    HBITMAP bmBuffer, bmAtlas;
+    HGDIOBJ oldB, oldA;
+    uint32_t *buffer, *atlas;
+    int painted;                        /* glyphs already in the atlas */
+    int covered;
+} View;
+
+static View views[MAX_VIEWS];
+static int nViews;
+static HWND control;                    /* hidden window: tray icon and system messages */
+static HBRUSH brush;
+static int windowed, paused, locked, retries;
+static double animTime;                 /* animation time: stands still while paused */
+static UINT taskbarMsg;
+
+static struct { wchar_t letter; int color; } glyphs[MAX_GLYPHS];
+static int nGlyphs;
+
+static uint16_t hashTable[8192];        /* hash table: 0 = free; otherwise, glyph number + 1 */
+
+int glyph(wchar_t letter, int color) {
+    uint32_t h = ((uint32_t)color * 31u + letter) * 2654435761u >> 19;
+    for (; hashTable[h]; h = (h + 1) & 8191)
+        if (glyphs[hashTable[h] - 1].letter == letter && glyphs[hashTable[h] - 1].color == color) return hashTable[h] - 1;
+    if (nGlyphs >= MAX_GLYPHS) return -1;
+    glyphs[nGlyphs].letter = letter;
+    glyphs[nGlyphs].color = color;
+    hashTable[h] = (uint16_t)++nGlyphs;
+    return nGlyphs - 1;
+}
+
+static void forgetGlyphs(void) { nGlyphs = 0; memset(hashTable, 0, sizeof hashTable); }
+
+static COLORREF toRef(int c) { return RGB(c >> 16 & 255, c >> 8 & 255, c & 255); }
+
+static HBITMAP createCanvas(HDC dc, int w, int h, uint32_t **px) {
+    BITMAPINFO b = {0};
+    b.bmiHeader.biSize = sizeof b.bmiHeader;
+    b.bmiHeader.biWidth = w;
+    b.bmiHeader.biHeight = -h;          /* negative: the first row is the top one */
+    b.bmiHeader.biPlanes = 1;
+    b.bmiHeader.biBitCount = 32;
+    return CreateDIBSection(dc, &b, DIB_RGB_COLORS, (void **)px, NULL, 0);
+}
+
+static void freeBuffers(View *v) {
+    if (v->state) wallpaper->destroy(v->state);
+    if (v->dcBuffer) { SelectObject(v->dcBuffer, v->oldB); DeleteDC(v->dcBuffer); }
+    if (v->dcAtlas) { SelectObject(v->dcAtlas, v->oldA); DeleteDC(v->dcAtlas); }
+    if (v->bmBuffer) DeleteObject(v->bmBuffer);
+    if (v->bmAtlas) DeleteObject(v->bmAtlas);
+    free(v->r.cells); free(v->prev);
+    v->state = NULL; v->dcBuffer = v->dcAtlas = NULL; v->bmBuffer = v->bmAtlas = NULL;
+    v->buffer = v->atlas = NULL; v->r.cells = v->prev = NULL;
+}
+
+/* Draws each letter only once, when it first appears; from then on it is just copied. Slot 0 is plain background */
+static void paintAtlas(View *v) {
+    const int cw = v->r.cw, ch = v->r.ch;
+    if (!v->painted) {
+        RECT r = {0, 0, cw * PER_ROW, ch * ((MAX_GLYPHS + 1) / PER_ROW)};
+        FillRect(v->dcAtlas, &r, brush);
+    }
+    HFONT f = CreateFontW(-ch, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                          CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    HGDIOBJ oldFont = SelectObject(v->dcAtlas, f);
+    TEXTMETRICW tm;
+    GetTextMetricsW(v->dcAtlas, &tm);
+    SetBkMode(v->dcAtlas, TRANSPARENT);
+    SetTextAlign(v->dcAtlas, TA_CENTER | TA_TOP);
+    for (int i = v->painted; i < nGlyphs; i++) {
+        int x = (i + 1) % PER_ROW * cw, y = (i + 1) / PER_ROW * ch;
+        RECT c = {x, y, x + cw, y + ch};
+        SetTextColor(v->dcAtlas, toRef(glyphs[i].color));
+        const int accented = glyphs[i].letter >= 0xC0 && glyphs[i].letter <= 0xDE;  /* À-Þ: lowered a little so that the accent fits */
+        ExtTextOutW(v->dcAtlas, x + cw / 2, y + (accented && tm.tmHeight > ch ? 0 : (ch - tm.tmHeight) / 2), ETO_CLIPPED, &c, &glyphs[i].letter, 1, NULL);
+    }
+    v->painted = nGlyphs;
+    SelectObject(v->dcAtlas, oldFont);
+    DeleteObject(f);
+    GdiFlush();
+}
+
+static int prepareView(View *v) {
+    RECT t;
+    Grid *r = &v->r;
+    freeBuffers(v);
+    GetClientRect(v->window, &t);
+    r->W = t.right > 0 ? t.right : 1;
+    r->H = t.bottom > 0 ? t.bottom : 1;
+    r->ch = (int)((r->W < r->H ? r->W : r->H) / *wallpaper->rows + 0.5f); if (r->ch < 8) r->ch = 8;
+    r->cw = (int)(r->ch * 0.6f + 0.5f); if (r->cw < 5) r->cw = 5;
+    r->c0 = r->f0 = 0;
+    r->cols = (r->W + r->cw - 1) / r->cw;
+    r->rows = (r->H + r->ch - 1) / r->ch;
+    if (wallpaper->region) wallpaper->region(r);
+
+    size_t n = sizeof(int16_t) * r->cols * r->rows;
+    r->cells = malloc(n);
+    v->prev = malloc(n);
+    v->painted = 0;
+    v->state = wallpaper->create(r);
+
+    HDC dc = GetDC(v->window);
+    v->dcBuffer = CreateCompatibleDC(dc);
+    v->dcAtlas = CreateCompatibleDC(dc);
+    v->bmBuffer = createCanvas(dc, r->cols * r->cw, r->rows * r->ch, &v->buffer);
+    v->bmAtlas = createCanvas(dc, r->cw * PER_ROW, r->ch * ((MAX_GLYPHS + 1) / PER_ROW), &v->atlas);
+    ReleaseDC(v->window, dc);
+    if (v->bmBuffer) v->oldB = SelectObject(v->dcBuffer, v->bmBuffer);
+    if (v->bmAtlas) v->oldA = SelectObject(v->dcAtlas, v->bmAtlas);
+    if (!r->cells || !v->prev || !v->state || !v->bmBuffer || !v->bmAtlas) { freeBuffers(v); return 0; }
+    paintAtlas(v);
+    RECT b = {0, 0, r->cols * r->cw, r->rows * r->ch};
+    FillRect(v->dcBuffer, &b, brush);
+    GdiFlush();
+    memset(v->prev, 255, n);            /* all empty (-1), like the buffer */
+    return 1;
+}
+
+/* Copies the cells that changed to the buffer and sends only those runs to the window */
+static void drawView(View *v, float dt) {
+    Grid *r = &v->r;
+    if (!v->state) return;
+    memset(r->cells, 255, sizeof(int16_t) * r->cols * r->rows);
+    wallpaper->advance(v->state, r, dt, animTime);
+    if (v->painted < nGlyphs) paintAtlas(v);
+
+    const int cw = r->cw, ch = r->ch, step = r->cols * cw, atlasStride = cw * PER_ROW;
+    HDC dc = GetDC(v->window);
+    GdiFlush();
+    for (int f = 0; f < r->rows; f++) {
+        int ini = -1, last = -1;
+        const int16_t *now = r->cells + (size_t)f * r->cols;
+        int16_t *prev = v->prev + (size_t)f * r->cols;
+        for (int c = 0; c <= r->cols; c++) {
+            if (ini >= 0 && (c == r->cols || c - last > 12)) { /* end of the run */
+                BitBlt(dc, (r->c0 + ini) * cw, (r->f0 + f) * ch, (last - ini + 1) * cw, ch, v->dcBuffer, ini * cw, f * ch, SRCCOPY);
+                ini = -1;
+            }
+            if (c == r->cols || now[c] == prev[c]) continue;
+            prev[c] = now[c];
+            const int g = now[c] + 1;
+            const uint32_t *o = v->atlas + (size_t)(g / PER_ROW) * ch * atlasStride + (size_t)(g % PER_ROW) * cw;
+            uint32_t *d = v->buffer + (size_t)f * ch * step + (size_t)c * cw;
+            for (int y = 0; y < ch; y++, o += atlasStride, d += step) memcpy(d, o, cw * sizeof *d);
+            if (ini < 0) ini = c;
+            last = c;
+        }
+    }
+    ReleaseDC(v->window, dc);
+}
+
+/* Full repaint: Windows asks for it when the window is uncovered */
+static void repaint(View *v, HDC dc) {
+    const Grid *r = &v->r;
+    RECT t = {0, 0, r->W, r->H};
+    if (v->buffer) {
+        int x = r->c0 * r->cw, y = r->f0 * r->ch, w = r->cols * r->cw, h = r->rows * r->ch;
+        BitBlt(dc, x, y, w, h, v->dcBuffer, 0, 0, SRCCOPY);
+        ExcludeClipRect(dc, x, y, x + w, y + h);
+    }
+    FillRect(dc, &t, brush);
+}
+
+static View *viewOf(HWND h) {
+    for (int i = 0; i < nViews; i++) if (views[i].window == h) return &views[i];
+    return NULL;
+}
+
+/* ------------------------- Behind the icons ------------------------- */
+
+static BOOL CALLBACK findLayer(HWND h, LPARAM p) {
+    if (FindWindowExW(h, NULL, L"SHELLDLL_DefView", NULL)) {
+        HWND w = FindWindowExW(NULL, h, L"WorkerW", NULL);
+        if (w) *(HWND *)p = w;
+    }
+    return TRUE;
+}
+
+/* Windows has no official way to do this. There are two possible desktops:
+ *   up to 23H2:   icons in one window, and behind it another one (WorkerW) that we join
+ *   since 24H2:   icons and wallpaper are children of Progman; we go between them */
+static int attachToDesktop(View *v) {
+    HWND progman = FindWindowW(L"Progman", NULL), layer = NULL;
+    DWORD_PTR x;
+    if (!progman) return 0;
+    SendMessageTimeoutW(progman, 0x052C, 0xD, 0, SMTO_NORMAL, 1000, &x);
+    SendMessageTimeoutW(progman, 0x052C, 0xD, 1, SMTO_NORMAL, 1000, &x);
+
+    HWND icons = FindWindowExW(progman, NULL, L"SHELLDLL_DefView", NULL);
+    int raised = icons && (GetWindowLongPtrW(progman, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP);
+    LONG_PTR e = GetWindowLongPtrW(v->window, GWL_STYLE);
+    SetWindowLongPtrW(v->window, GWL_STYLE, (e & ~(LONG_PTR)WS_POPUP) | WS_CHILD);
+
+    if (raised) layer = progman;
+    else {
+        EnumWindows(findLayer, (LPARAM)&layer);
+        if (!layer && icons) layer = progman;  /* desktop not split yet */
+    }
+    if (!layer) return 0;
+    SetParent(v->window, layer);
+    if (GetAncestor(v->window, GA_PARENT) != layer) return 0;
+
+    POINT o = {v->screen.left, v->screen.top};
+    MapWindowPoints(NULL, layer, &o, 1);
+    int w = v->screen.right - v->screen.left, h = v->screen.bottom - v->screen.top;
+    SetWindowPos(v->window, layer == progman ? icons : HWND_TOP, o.x, o.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    if (raised) {
+        HWND backdrop = FindWindowExW(progman, NULL, L"WorkerW", NULL);
+        if (backdrop) SetWindowPos(backdrop, v->window, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    return 1;
+}
+
+static void removeViews(void) {
+    for (int i = 0; i < nViews; i++) {
+        HWND h = views[i].window, parent = h && IsWindow(h) ? GetAncestor(h, GA_PARENT) : NULL;
+        freeBuffers(&views[i]);
+        views[i].window = NULL;
+        if (h && IsWindow(h)) DestroyWindow(h);
+        if (parent && !windowed) RedrawWindow(parent, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+    nViews = 0;
+    forgetGlyphs();
+}
+
+static BOOL CALLBACK addMonitor(HMONITOR m, HDC dc, LPRECT r, LPARAM p) {
+    MONITORINFO mi = {0};
+    mi.cbSize = sizeof mi;
+    (void)dc; (void)r; (void)p;
+    if (nViews < MAX_VIEWS && GetMonitorInfoW(m, &mi) && (allMonitors || (mi.dwFlags & MONITORINFOF_PRIMARY))) {
+        View *v = &views[nViews++];
+        memset(v, 0, sizeof *v);
+        v->monitor = m;
+        v->screen = mi.rcMonitor;
+    }
+    return TRUE;
+}
+
+static int createViews(void) {
+    HINSTANCE self = GetModuleHandleW(NULL);
+    removeViews();
+    if (brush) DeleteObject(brush);
+    brush = CreateSolidBrush(toRef(*wallpaper->color));
+
+    if (windowed) {
+        nViews = 1;
+        memset(views, 0, sizeof *views);
+        views->window = CreateWindowExW(0, L"AsciiDeskWallpaper", APP_NAME, WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1100, 700, NULL, NULL, self, NULL);
+        return views->window && prepareView(views);
+    }
+    EnumDisplayMonitors(NULL, NULL, addMonitor, 0);
+    for (int i = 0; i < nViews; i++) {
+        View *v = &views[i];
+        /* Since 24H2, Windows only composes windows with WS_EX_LAYERED here */
+        v->window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"AsciiDeskWallpaper", APP_NAME, WS_POPUP,
+                                     v->screen.left, v->screen.top, 1, 1, NULL, NULL, self, NULL);
+        if (!v->window) { removeViews(); return 0; }
+        SetLayeredWindowAttributes(v->window, 0, 255, LWA_ALPHA);
+        if (!attachToDesktop(v) || !prepareView(v)) { removeViews(); return 0; }
+        InvalidateRect(v->window, NULL, FALSE);
+    }
+    return nViews > 0;
+}
+
+/* The desktop may take a while to be ready when Windows starts: retry for a minute */
+static void showWallpaper(void) {
+    if (createViews()) { retries = 0; KillTimer(control, 1); return; }
+    if (++retries <= 60) { SetTimer(control, 1, 1000, NULL); return; }
+    KillTimer(control, 1);
+    retries = 0;
+    MessageBoxW(NULL, L"AsciiDesk could not place itself behind the desktop icons.\n\n"
+                      L"Try: asciidesk.exe --window", APP_NAME, MB_ICONWARNING);
+    DestroyWindow(control);
+}
+
+static void reload(void) {
+    readSettings();
+    if (windowed) {                     /* same window, new contents */
+        DeleteObject(brush);
+        brush = CreateSolidBrush(toRef(*wallpaper->color));
+        forgetGlyphs();
+        prepareView(views);
+        InvalidateRect(views->window, NULL, FALSE);
+    }
+    else showWallpaper();
+}
+
+/* -------------------------------- Pausing -------------------------------- */
+
+/* Is any window covering the whole monitor (maximized or full screen)? */
+static BOOL CALLBACK checkCovered(HWND h, LPARAM p) {
+    (void)p;
+    RECT r;
+    DWORD cloaked = 0;
+    wchar_t className[32];
+    if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    if (ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) return TRUE;  /* floating overlays */
+    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+    if (cloaked || !GetWindowRect(h, &r)) return TRUE;  /* another virtual desktop */
+    GetClassNameW(h, className, 32);
+    if (!wcscmp(className, L"Progman") || !wcscmp(className, L"WorkerW") || !wcscmp(className, L"Shell_TrayWnd")) return TRUE;
+    for (int i = 0; i < nViews; i++) {
+        MONITORINFO mi = {0};
+        mi.cbSize = sizeof mi;
+        if (views[i].covered || !GetMonitorInfoW(views[i].monitor, &mi)) continue;
+        RECT t = mi.rcWork;
+        if (r.left <= t.left && r.top <= t.top && r.right >= t.right && r.bottom >= t.bottom) views[i].covered = 1;
+    }
+    return TRUE;
+}
+
+/* Returns whether any monitor needs drawing */
+static int isVisible(void) {
+    SYSTEM_POWER_STATUS s;
+    int any = 0;
+    if (paused || locked || !nViews) return 0;
+    if (windowed) return !IsIconic(views->window);
+    if (pauseOnBattery && GetSystemPowerStatus(&s) && s.ACLineStatus == 0) return 0;
+    for (int i = 0; i < nViews; i++) views[i].covered = 0;
+    EnumWindows(checkCovered, 0);
+    for (int i = 0; i < nViews; i++) any |= !views[i].covered;
+    return any;
+}
+
+/* ------------------------------ Tray icon and menu ------------------------------ */
+
+static void trayIcon(DWORD what) {
+    NOTIFYICONDATAW n = {0};
+    n.cbSize = sizeof n;
+    n.hWnd = control;
+    n.uID = 1;
+    n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    n.uCallbackMessage = WM_TRAY;
+    n.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+    wcscpy(n.szTip, paused ? L"AsciiDesk (paused)" : APP_NAME);
+    Shell_NotifyIconW(what, &n);
+}
+
+static int startsWithWindows(void) {
+    return RegGetValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk", RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
+static void toggleStartup(void) {
+    wchar_t r[MAX_PATH], v[MAX_PATH + 4];
+    if (startsWithWindows()) { RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk"); return; }
+    GetModuleFileNameW(NULL, r, MAX_PATH);
+    int n = swprintf(v, MAX_PATH + 4, L"\"%ls\"", r);
+    if (n <= 0) return;
+    RegSetKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk", REG_SZ, v, (DWORD)(n + 1) * sizeof(wchar_t));
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"DonutASCII");  /* the first version, with only the donut */
+}
+
+static void menu(void) {
+    POINT p;
+    HMENU m = CreatePopupMenu();
+    for (int i = 0; i < N_WALLPAPERS; i++)
+        AppendMenuW(m, MF_STRING | (WALLPAPERS[i] == wallpaper ? MF_CHECKED : 0), M_WALLPAPER + i, WALLPAPERS[i]->name);
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, M_PAUSE, paused ? L"Resume" : L"Pause");
+    HMENU languages = CreatePopupMenu();
+    for (int i = 0; languageName(i); i++)
+        AppendMenuW(languages, MF_STRING | (i == languageChosen() ? MF_CHECKED : 0), M_LANGUAGE + i, languageName(i));
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)languages, L"Wallpaper language");
+    AppendMenuW(m, MF_STRING, M_SETTINGS, L"Settings...");
+    AppendMenuW(m, MF_STRING, M_DIAGNOSTICS, L"Sensor diagnostics...");
+    AppendMenuW(m, MF_STRING | (startsWithWindows() ? MF_CHECKED : 0), M_STARTUP, L"Start with Windows");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, M_QUIT, L"Quit");
+    GetCursorPos(&p);
+    SetForegroundWindow(control);       /* otherwise the menu does not close when clicking elsewhere */
+    TrackPopupMenu(m, TPM_RIGHTBUTTON, p.x, p.y, 0, control, NULL);
+    PostMessageW(control, WM_NULL, 0, 0);
+    DestroyMenu(m);
+}
+
+static LRESULT CALLBACK procControl(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == taskbarMsg && taskbarMsg) {  /* Explorer has restarted */
+        trayIcon(NIM_ADD);
+        showWallpaper();
+        return 0;
+    }
+    switch (m) {
+    case WM_TRAY:
+        if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) menu();
+        return 0;
+    case WM_COMMAND:
+        if (LOWORD(w) >= M_WALLPAPER && LOWORD(w) < M_WALLPAPER + N_WALLPAPERS) {
+            removeViews();              /* before switching: free what the current wallpaper owns */
+            wallpaper = WALLPAPERS[LOWORD(w) - M_WALLPAPER];
+            saveWallpaper();
+            showWallpaper();
+            return 0;
+        }
+        if (LOWORD(w) >= M_LANGUAGE && languageName(LOWORD(w) - M_LANGUAGE)) {
+            char id[16];
+            WideCharToMultiByte(CP_UTF8, 0, languageId(LOWORD(w) - M_LANGUAGE), -1, id, sizeof id, NULL, NULL);
+            if (writeGeneral("language", id)) { iniChanged(); reload(); }
+            else MessageBoxW(NULL, L"The language could not be saved in asciidesk.ini.", APP_NAME, MB_ICONWARNING);
+            return 0;
+        }
+        switch (LOWORD(w)) {
+        case M_PAUSE: paused = !paused; trayIcon(NIM_MODIFY); break;
+        case M_SETTINGS: { wchar_t r[MAX_PATH + 16]; createIni(); iniPath(r); ShellExecuteW(NULL, L"open", L"notepad.exe", r, NULL, SW_SHOWNORMAL); break; }
+        case M_RELOAD: reload(); break;
+        case M_DIAGNOSTICS: runDiagnostics(); break;
+        case M_STARTUP: toggleStartup(); break;
+        case M_QUIT: DestroyWindow(h); break;
+        }
+        return 0;
+    case WM_TIMER: showWallpaper(); return 0;
+    case WM_DISPLAYCHANGE: SetTimer(h, 1, 700, NULL); return 0;  /* resolution or monitors changed */
+    case WM_WTSSESSION_CHANGE:
+        if (w == WTS_SESSION_LOCK) locked = 1;
+        if (w == WTS_SESSION_UNLOCK) locked = 0;
+        return 0;
+    case WM_DESTROY:
+        removeViews();
+        trayIcon(NIM_DELETE);
+        WTSUnRegisterSessionNotification(h);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static LRESULT CALLBACK procWallpaper(HWND h, UINT m, WPARAM w, LPARAM l) {
+    View *v = viewOf(h);
+    switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        if (v) repaint(v, dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_SIZE:
+        if (windowed && v && w != SIZE_MINIMIZED) { prepareView(v); InvalidateRect(h, NULL, FALSE); }
+        return 0;
+    case WM_DESTROY:
+        if (windowed && v) PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+/* -------------------------------- Main loop -------------------------------- */
+
+static double seconds(void) {
+    static LARGE_INTEGER f;
+    LARGE_INTEGER c;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart / f.QuadPart;
+}
+
+static int mainLoop(void) {
+    HANDLE t = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!t) t = CreateWaitableTimerW(NULL, FALSE, NULL);
+    double prev = seconds(), nextFrame = prev, nextCheck = 0, spentTotal = 0;
+    int visible = 1, measured = 0;
+    for (;;) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            if (m.message == WM_QUIT) { CloseHandle(t); return (int)m.wParam; }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        double now = seconds(), wait;
+        if (now >= nextCheck) {
+            if (iniChanged()) reload();  /* saving the .ini is enough */
+            visible = isVisible();
+            nextCheck = now + 0.5;
+        }
+        if (paused || locked) visible = 0;
+        if (!visible) {
+            prev = now;
+            nextFrame = now;
+            wait = 0.5;                 /* asleep: only checks whether it becomes visible again */
+        } else {
+            if (now >= nextFrame) {
+                float dt = (float)(now - prev < 0.25 ? now - prev : 0.25);
+                animTime += dt;
+                prev = now;
+                for (int i = 0; i < nViews; i++) if (!views[i].covered) drawView(&views[i], dt);
+                nextFrame += 1 / *wallpaper->fps;
+                if (nextFrame < now) nextFrame = now + 1 / *wallpaper->fps;
+                spentTotal += seconds() - now;
+                if (windowed && ++measured >= (int)*wallpaper->fps * 2) {
+                    wchar_t s[96];
+                    swprintf(s, 96, L"%ls: %.2f ms per frame", wallpaper->name, spentTotal * 1000 / measured);
+                    SetWindowTextW(views->window, s);
+                    spentTotal = measured = 0;
+                }
+            }
+            wait = nextFrame - seconds();
+        }
+        if (wait > 0) {
+            LARGE_INTEGER d;
+            d.QuadPart = -(LONGLONG)(wait * 1e7);
+            SetWaitableTimer(t, &d, 0, NULL, NULL, FALSE);
+            MsgWaitForMultipleObjects(1, &t, FALSE, INFINITE, QS_ALLINPUT);
+        }
+    }
+}
+
+/* ------------------- Coming from the versions called fondos.exe ------------------- */
+
+static void adoptOldIni(void) {
+    wchar_t now[MAX_PATH + 16], old[MAX_PATH + 16];
+    iniPath(now);
+    wcscpy(old, now);
+    wcscpy(wcsrchr(old, L'\\') + 1, L"fondos.ini");
+    CopyFileW(old, now, TRUE);          /* does nothing if there is no old file or the new one exists */
+}
+
+static void adoptOldStartup(void) {
+    if (RegGetValueW(HKEY_CURRENT_USER, KEY_RUN, L"FondosASCII", RRF_RT_REG_SZ, NULL, NULL, NULL) != ERROR_SUCCESS) return;
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"FondosASCII");
+    if (!startsWithWindows()) toggleStartup();
+}
+
+/* Otherwise there would be two wallpapers, one on top of the other */
+static void quitOldVersion(void) {
+    HWND old = FindWindowW(L"FondosControl", NULL);
+    if (old) PostMessageW(old, WM_COMMAND, 5, 0);
+    for (int i = 0; i < 30 && old && IsWindow(old); i++) Sleep(100);
+}
+
+int WINAPI wWinMain(HINSTANCE self, HINSTANCE x, PWSTR args, int showMode) {
+    (void)x; (void)showMode;
+    windowed = args && (wcsstr(args, L"--window") || wcsstr(args, L"--ventana"));
+    demo = args && wcsstr(args, L"--demo") != NULL;
+    HANDLE single = CreateMutexW(NULL, FALSE, windowed ? L"AsciiDeskWindow" : L"AsciiDeskWallpaper");
+    if (single && GetLastError() == ERROR_ALREADY_EXISTS) {
+        MessageBoxW(NULL, L"AsciiDesk is already running: look for its icon next to the clock.", APP_NAME, MB_ICONINFORMATION);
+        return 0;
+    }
+    if (!windowed) quitOldVersion();
+    adoptOldIni();
+    iniChanged();
+    readSettings();
+    wallpaper = savedWallpaper();
+    if (!wallpaper) wallpaper = WALLPAPERS[0];
+    for (const wchar_t *a = args ? args : L""; *a; ) {  /* wallpaper named on the command line */
+        wchar_t id[32];
+        size_t n = wcscspn(a, L" \t");
+        if (n && n < 32) {
+            wcsncpy(id, a, n);
+            id[n] = 0;
+            if (findWallpaper(id)) wallpaper = findWallpaper(id);
+        }
+        a += n + wcsspn(a + n, L" \t");
+    }
+    if (!windowed) { saveWallpaper(); adoptOldStartup(); }
+
+    WNDCLASSW c = {0};
+    c.hInstance = self;
+    c.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    c.hIcon = LoadIconW(self, MAKEINTRESOURCEW(1));
+    c.lpfnWndProc = procWallpaper;
+    c.lpszClassName = L"AsciiDeskWallpaper";
+    RegisterClassW(&c);
+    c.lpfnWndProc = procControl;
+    c.lpszClassName = L"AsciiDeskControl";
+    RegisterClassW(&c);
+
+    if (windowed) {
+        if (!createViews()) return 1;
+    } else {
+        taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
+        control = CreateWindowExW(WS_EX_TOOLWINDOW, L"AsciiDeskControl", APP_NAME, WS_POPUP, 0, 0, 0, 0, NULL, NULL, self, NULL);
+        if (!control) return 1;
+        WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION);
+        trayIcon(NIM_ADD);
+        showWallpaper();
+    }
+    int r = mainLoop();
+    if (single) CloseHandle(single);
+    return r;
+}
