@@ -152,6 +152,8 @@ The `[data]` section sets the data colors, the refresh interval and the warning 
 
 **Something I added is not shown.** Data your PC does not provide is hidden. Open *Diagnostics...* to see what each sensor answers. If there is not enough room, the last items in the list are dropped.
 
+**An item shows `--`.** Its sensor has stopped answering. The value comes back when the sensor does.
+
 **There is no GPU temperature.** Many integrated GPUs do not report it to Windows. Try `sensor` instead.
 
 **Why is there no CPU temperature?** Windows does not offer a reliable way to read it without installing a privileged driver, and AsciiDesk does not install drivers. `sensor` may be a useful approximation, but Windows does not say which part of the PC it measures.
@@ -160,7 +162,7 @@ The `[data]` section sets the data colors, the refresh interval and the warning 
 
 ## Privacy
 
-AsciiDesk collects nothing and has no telemetry. Its only network traffic is a ping to `1.1.1.1` (Cloudflare) every 5 seconds, and only while `ping` or `download` is on the wallpaper. Change the address, or turn it off with `ping = ""` in `[data]`.
+AsciiDesk collects nothing and has no telemetry. Its only network traffic is a ping to `1.1.1.1` (Cloudflare) every 5 seconds at most, and only while `ping` or `download` is on the wallpaper. Change the address, or turn it off with `ping = ""` in `[data]`.
 
 ## Uninstall
 

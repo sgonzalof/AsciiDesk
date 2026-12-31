@@ -18,7 +18,7 @@ static int colors[N_COLORS];
 const Setting DATA_SETTINGS[] = {
     {"interval", 'f', &dataCfg.every, "1", 0.5f, 60},
     {"drive", 't', dataCfg.drive, "C", 0, 0},
-    {"ping", 'm', dataCfg.ping, "1.1.1.1", 0, 0},
+    {"ping", 'a', dataCfg.ping, "1.1.1.1", 0, 0},
     {"warnUsage", 'f', &dataCfg.warnUsage, "95", 1, 101},
     {"warnTemp", 'f', &dataCfg.warnTemp, "80", 20, 200},
     {"warnBattery", 'f', &dataCfg.warnBattery, "15", 0, 100},
@@ -125,6 +125,8 @@ typedef struct {
     int n[N_ZONES];
     Box boxes[N_ZONES];
     SysData d;
+    float cores[MAX_CORES];             /* usage of each core, smoothed */
+    int settled;                        /* start with the final values, without animation */
     unsigned available;                   /* which items were available when placing */
     int tone[N_COLORS][NT], axis, label;  /* label: width of the titles next to a bar */
     float t;
@@ -296,9 +298,9 @@ static void fillGraph(Panel *p, const Piece *q, int c0, int f0, int w, int h, in
     const Reading *d = &p->d.d[q->item];
     for (int i = 0; i < w; i++) {
         const int j = d->n - w + i;     /* the latest reading, on the right edge */
-        if (j < 0) continue;
+        if (j < 0 || d->history[j] < 0) continue;
         const float a = toScale(q, d->history[j]) * h;
-        const unsigned columnId = (unsigned)(p->d.version - w + i);  /* each column keeps its letters while it scrolls */
+        const unsigned columnId = (unsigned)(d->total - w + i);  /* each column keeps its letters while it scrolls */
         for (int y = 0; y < h; y++) {
             const float rest = a - y, light = 0.12f + 0.55f * y / h;
             if (rest >= 1) {
@@ -315,10 +317,10 @@ static void lineGraph(Panel *p, const Piece *q, int c0, int f0, int w, int h, in
     int prev = -1;
     for (int i = 0; i < w; i++) {
         const int j = d->n - w + i;
-        if (j < 0) continue;
+        if (j < 0 || d->history[j] < 0) { prev = -1; continue; }
         const int y = (int)((1 - toScale(q, d->history[j])) * (h - 1) + 0.5f);
         if (prev >= 0) for (int k = (prev < y ? prev : y) + 1; k < (prev > y ? prev : y); k++) put(p, c0 + i, f0 + k, L'|', toneOf(p, color, 0.5f));
-        for (int k = y + 1; k < h; k++) if ((k + p->d.version + i) % 3 == 0 && k > prev) put(p, c0 + i, f0 + k, L'.', toneOf(p, color, 0.12f));
+        for (int k = y + 1; k < h; k++) if ((k + d->total + i) % 3 == 0 && k > prev) put(p, c0 + i, f0 + k, L'.', toneOf(p, color, 0.12f));
         put(p, c0 + i, f0 + y, i == w - 1 ? L'@' : prev < 0 || prev == y ? L'=' : L'*', toneOf(p, color, 0.55f + 0.45f * i / w));
         prev = y;
     }
@@ -370,16 +372,14 @@ static int drawNumber(Panel *p, const Piece *q, int max, const wchar_t *s, int c
 }
 
 static void drawCores(Panel *p, const Piece *q, int color) {
-    static float smooth[MAX_CORES];
     const int n = p->d.nCores;
     if (!n) return;
     const int group = (n * 2 + q->w - 1) / q->w, m = (n + group - 1) / group, step = q->w / m;  /* if they do not fit, in groups */
     const int width = step > 2 ? step - 1 : 1, x0 = q->c + (q->w - step * m + step - width) / 2;
     for (int i = 0; i < m; i++) {
         float v = 0;
-        for (int j = i * group; j < (i + 1) * group && j < n; j++) if (p->d.cores[j] > v) v = p->d.cores[j];
-        smooth[i] += (v - smooth[i]) * 0.2f;
-        const float a = smooth[i] * q->h;
+        for (int j = i * group; j < (i + 1) * group && j < n; j++) if (p->cores[j] > v) v = p->cores[j];
+        const float a = v * q->h;
         for (int y = 0; y < q->h; y++) for (int x = 0; x < width; x++) {
             const float rest = a - y;
             if (rest >= 1) put(p, x0 + i * step + x, q->f + q->h - y, L'#', toneOf(p, color, 0.25f + 0.75f * y / q->h));
@@ -398,9 +398,9 @@ static void paintPiece(Panel *p, Piece *q, float dt) {
     const Reading *d = &p->d.d[q->item];
     const int color = d->warning ? C_WARNING : ITEMS[q->item].color, gray = p->tone[C_TEXT][NT - 1];
     const wchar_t *newText = d->text;
-    if (wcscmp(q->text, newText)) { wcscpy(q->prev, q->text); wcscpy(q->text, newText); q->sinceChange = 0; }
+    if (wcscmp(q->text, newText)) { wcscpy(q->prev, q->text); wcscpy(q->text, newText); q->sinceChange = p->settled ? 9 : 0; }
     q->sinceChange += dt;
-    q->smooth += ((d->value > 0 ? d->value : 0) - q->smooth) * clampf(dt * 6, 0, 1);
+    q->smooth += ((d->value > 0 ? d->value : 0) - q->smooth) * (p->settled ? 1 : clampf(dt * 6, 0, 1));
     const int isNetwork = q->item == D_DOWNLOAD || q->item == D_UPLOAD;
 
     switch (q->style) {
@@ -485,6 +485,7 @@ static Panel *newPanel(const LayoutCfg *v) {
     Panel *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->v = v;
+    p->settled = refreshing;
     for (int c = 0; c < N_COLORS; c++) for (int i = 0; i < NT; i++) {
         float t = (float)i / (NT - 1);
         p->tone[c][i] = t < 0.75f ? mix(v->background, colors[c], 0.22f + 0.78f * t / 0.75f) : mix(colors[c], 0xffffff, (t - 0.75f) * (c == C_TEXT ? 0 : 1.2f));
@@ -565,7 +566,9 @@ static void advance(void *e, Grid *g, float dt, double t) {
     if (p->d.version < 2) return;       /* usage is measured between two readings */
     for (int i = 0; i < N_ITEMS; i++) if (p->d.d[i].available) available |= 1u << i;
     if (available != p->available) place(p);
+    for (int i = 0; i < p->d.nCores; i++) p->cores[i] += (p->d.cores[i] - p->cores[i]) * (p->settled ? 1 : clampf(dt * 5, 0, 1));
     for (int z = 0; z < N_ZONES; z++) for (int i = 0; i < p->n[z]; i++) if (p->p[z][i].placed) paintPiece(p, &p->p[z][i], dt);
+    p->settled = 0;
 }
 
 const Wallpaper COLUMN = {"column", L"Data column", COLUMN_SETTINGS, &column.fps, &column.rows, &column.background, NULL, createColumn, advance, destroy};
