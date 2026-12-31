@@ -1,0 +1,35 @@
+# Pushing a tag such as v1.0.0 prepares a draft release. Nothing is public until someone publishes it on GitHub
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  draft:
+    name: Prepare the draft
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches src/version.h
+        run: |
+          version=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' src/version.h)
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "The tag is $GITHUB_REF_NAME but the version is $version"; exit 1; }
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "AsciiDesk ${GITHUB_REF_NAME#v}"

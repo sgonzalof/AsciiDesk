@@ -32,7 +32,7 @@ typedef struct {
 } Grid;
 
 /* One line of the .ini. Types: f number, b yes/no, c color, l ASCII letters, t text, m long text,
- * a IPv4 address or nothing */
+ * a IPv4 address or nothing, i language */
 typedef struct {
     const char *key;
     char type;
@@ -89,6 +89,7 @@ wchar_t decimalMark(void);
 const wchar_t *dateLocale(void);
 const wchar_t *languageName(int i), *languageId(int i);
 int languageChosen(void);
+int languageIsKnown(const wchar_t *);
 
 const char *modernName(const char *);   /* old Spanish names of the settings (compat.c) */
 

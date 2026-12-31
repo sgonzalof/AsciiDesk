@@ -4,6 +4,7 @@
 #define INITGUID
 #include <winsock2.h>
 #include "sysdata.h"
+#include "version.h"
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
@@ -504,7 +505,7 @@ static void writeDiagnostics(const SysData *o) {
     char u[256];
 #define LINE(...) do { wchar_t w_[128]; if (swprintf(w_, 128, __VA_ARGS__) >= 0 && WideCharToMultiByte(CP_UTF8, 0, w_, -1, u, sizeof u, NULL, NULL)) fprintf(f, "%s\r\n", u); } while (0)
     fputs("\xEF\xBB\xBF", f);
-    LINE(L"ASCIIDESK DIAGNOSTICS%ls", demo ? L" (sample data)" : L"");
+    LINE(L"ASCIIDESK %hs DIAGNOSTICS%ls", VERSION, demo ? L" (sample data)" : L"");
     LINE(L"");
     LINE(L"GPUs found: %d", nGpus);
     for (int i = 0; i < nGpus; i++) {
