@@ -11,8 +11,10 @@ typedef struct {
     int available;                             /* 0 = this PC does not provide it */
     float value;                               /* 0-1 for bars; -1 if meaningless */
     wchar_t text[32], compact[12], extra[48];  /* "34 %", "34%" and details */
-    float history[HISTORY];                    /* most recent last; in the units of the item */
+    float history[HISTORY];                    /* most recent last, in the units of the item; -1 is a gap */
     int n;
+    unsigned total;                            /* values recorded since the start */
+    int fresh, missed;                         /* updated in this reading, and readings in a row without an update */
     int warning;                        /* beyond the limit set in [data] */
 } Reading;
 

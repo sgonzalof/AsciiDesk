@@ -26,6 +26,8 @@ static volatile LONG lastUse;
 /* ------------------------------ Helpers ------------------------------ */
 
 static void record(Reading *d, float v) {
+    d->total++;
+    d->fresh = 1;
     if (d->n < HISTORY) d->history[d->n++] = v;
     else { memmove(d->history, d->history + 1, sizeof(float) * (HISTORY - 1)); d->history[HISTORY - 1] = v; }
 }
@@ -322,7 +324,7 @@ static void readGpu(SysData *o, unsigned items) {
         o->d[D_GPUTEMP].value = 0;
         record(&o->d[D_GPUTEMP], 20);
     }
-    if (t > 0) { setDegrees(&o->d[D_GPUTEMP], t); if (g->available) swprintf(g->text + wcslen(g->text), 12, L"  %ls", o->d[D_GPUTEMP].text); }
+    if (t > 0) { setDegrees(&o->d[D_GPUTEMP], t); if (g->fresh) swprintf(g->text + wcslen(g->text), 12, L"  %ls", o->d[D_GPUTEMP].text); }
 
     /* General thermal sensor: many PCs lack one or report a fixed value */
     if ((l = counterArray(cThermal, &n))) {
@@ -335,10 +337,51 @@ static void readGpu(SysData *o, unsigned items) {
 
 /* --------------------------------- Network --------------------------------- */
 
+/* The ping runs in the background: a slow answer must not delay the other readings */
+static HANDLE pong;                     /* set when the answer, or the lack of it, is ready */
+static int pinging;
+static char pingReply[sizeof(ICMP_ECHO_REPLY) + 128];
+static wchar_t pingTarget[MAX_LIST + 1];
+
+static void startPing(const wchar_t *target) {
+    static HANDLE icmp = INVALID_HANDLE_VALUE;
+    static char hello[8] = "asciidsk";
+    unsigned n[4];
+    if (pinging || swscanf(target, L"%u.%u.%u.%u", &n[0], &n[1], &n[2], &n[3]) != 4) return;
+    if (icmp == INVALID_HANDLE_VALUE) icmp = IcmpCreateFile();
+    if (!pong) pong = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (icmp == INVALID_HANDLE_VALUE || !pong) return;
+    memset(pingReply, 0, sizeof pingReply);
+    wcscpy(pingTarget, target);
+    pinging = 1;
+    if (!IcmpSendEcho2(icmp, pong, NULL, NULL, n[0] | n[1] << 8 | n[2] << 16 | n[3] << 24, hello, sizeof hello, NULL, pingReply, sizeof pingReply, 900)
+        && GetLastError() != ERROR_IO_PENDING) SetEvent(pong);      /* it failed at once: counts as no reply */
+}
+
+static void finishPing(SysData *o, const wchar_t *target) {
+    Reading *p = &o->d[D_PING];
+    const ICMP_ECHO_REPLY *a = (const ICMP_ECHO_REPLY *)pingReply;
+    pinging = 0;
+    if (wcscmp(target, pingTarget)) return;     /* the address has changed in the meantime */
+    if (IcmpParseReplies(pingReply, sizeof pingReply) && a->Status == 0) {
+        const float ms = (float)a->RoundTripTime;
+        p->value = clampf(ms / 150, 0, 1);
+        swprintf(p->text, 32, L"%d ms", (int)ms);
+        swprintf(p->compact, 12, L"%d", (int)ms);
+        record(p, ms);
+    } else {
+        p->value = -1;
+        wcscpy(p->text, tr(T_NOREPLY));
+        wcscpy(p->compact, L"-");
+        record(p, -1);
+    }
+    p->available = 1;
+    swprintf(p->extra, 48, tr(T_MSTO), target);
+}
+
 static void readNetwork(SysData *o, unsigned items, double sec, const wchar_t *target) {
     static ULONG64 prevIn, prevOut;
     static DWORD prevIf;
-    static HANDLE icmp = INVALID_HANDLE_VALUE;
     static double wait;
     static wchar_t prevTarget[MAX_LIST + 1];
     MIB_IF_ROW2 f = {0};
@@ -373,25 +416,7 @@ static void readNetwork(SysData *o, unsigned items, double sec, const wchar_t *t
     if (!HAS(items, D_PING)) prevTarget[0] = 0;     /* asks at once when it is needed again */
     if (!HAS(items, D_PING) || !*target || (wait -= sec) > 0) return;
     wait = 5;
-    IN_ADDR ip;
-    unsigned n[4];
-    char reply[sizeof(ICMP_ECHO_REPLY) + 40], hello[8] = "asciidsk";
-    if (icmp == INVALID_HANDLE_VALUE) icmp = IcmpCreateFile();
-    if (icmp == INVALID_HANDLE_VALUE || swscanf(target, L"%u.%u.%u.%u", &n[0], &n[1], &n[2], &n[3]) != 4) return;
-    ip.S_un.S_addr = n[0] | n[1] << 8 | n[2] << 16 | n[3] << 24;
-    if (IcmpSendEcho(icmp, ip.S_un.S_addr, hello, sizeof hello, NULL, reply, sizeof reply, 900) && ((ICMP_ECHO_REPLY *)reply)->Status == 0) {
-        float ms = (float)((ICMP_ECHO_REPLY *)reply)->RoundTripTime;
-        p->value = clampf(ms / 150, 0, 1);
-        swprintf(p->text, 32, L"%d ms", (int)ms);
-        swprintf(p->compact, 12, L"%d", (int)ms);
-        record(p, ms);
-    } else {
-        p->value = -1;
-        wcscpy(p->text, tr(T_NOREPLY));
-        wcscpy(p->compact, L"-");
-    }
-    p->available = 1;
-    swprintf(p->extra, 48, tr(T_MSTO), target);
+    startPing(target);
 }
 
 /* ---------------------------- Disk, battery, uptime ---------------------------- */
@@ -417,7 +442,7 @@ static void readRest(SysData *o, unsigned items, const wchar_t *drive) {
     }
     unsigned m = (unsigned)(GetTickCount64() / 60000);
     d = &o->d[D_UPTIME];
-    d->available = 1;
+    d->available = d->fresh = 1;
     d->value = -1;
     if (m >= 1440) swprintf(d->text, 32, tr(T_DAYHOUR), m / 1440, m / 60 % 24);
     else swprintf(d->text, 32, tr(T_HOURMIN), m / 60, m % 60);
@@ -495,7 +520,7 @@ static void writeDiagnostics(const SysData *o) {
     EnterCriticalSection(&lock);
     WideCharToMultiByte(CP_UTF8, 0, settingsText, -1, settings, sizeof settings, NULL, NULL);
     LeaveCriticalSection(&lock);
-    fprintf(f, "%s\r\n", *settings ? settings : "  no mistakes found\r\n");
+    fprintf(f, "%s\r\n", settings);
     LINE(L"Data:");
     for (int i = 0; i < N_ITEMS; i++) LINE(L"  %-10ls %ls", N[i], o->d[i].available ? o->d[i].text : L"not provided by this PC");
 #undef LINE
@@ -513,6 +538,28 @@ void sysDiagnostics(const wchar_t *settings) {
 }
 
 /* ----------------------------------- Thread ----------------------------------- */
+
+/* A sensor that stops answering must not leave its last value on screen as if it were current */
+static void dropStale(SysData *o, unsigned items) {
+    for (int i = 0; i < N_ITEMS; i++) {
+        Reading *d = &o->d[i];
+        if (i == D_PING || !HAS(items, i) || !d->available) continue;     /* the ping has its own rhythm */
+        if (d->fresh) { d->missed = 0; continue; }
+        if (++d->missed < 3) continue;
+        wcscpy(d->text, L"--");
+        wcscpy(d->compact, L"-");
+        d->extra[0] = 0;
+        d->value = 0;
+        record(d, -1);
+    }
+}
+
+static void publish(SysData *o) {
+    o->version++;
+    EnterCriticalSection(&lock);
+    sysData = *o;
+    LeaveCriticalSection(&lock);
+}
 
 static DWORD WINAPI worker(void *x) {
     static SysData o;                   /* working copy, published as a whole */
@@ -535,31 +582,40 @@ static DWORD WINAPI worker(void *x) {
         if (demo) makeUp(&o);
         else {
             for (int i = 0; i < N_ITEMS; i++) if (!HAS(items, i)) memset(&o.d[i], 0, sizeof o.d[i]);
+            for (int i = 0; i < N_ITEMS; i++) o.d[i].fresh = 0;
             readCounters(items);
             readCpu(&o, items);
             if (HAS(items, D_RAM)) readMemory(&o);
             readGpu(&o, items);
             readNetwork(&o, items, sec, c.ping);
             readRest(&o, items, c.drive);
+            dropStale(&o, items);
         }
         for (int i = 0; i < N_ITEMS; i++) {
             Reading *d = &o.d[i];
             float v = d->n ? d->history[d->n - 1] : 0;
-            d->warning = d->available && d->n && (i == D_GPUTEMP || i == D_SENSOR ? v >= c.warnTemp : i == D_BATTERY ? v * 100 <= c.warnBattery && !o.onPower :
+            d->warning = d->available && d->n && v >= 0 && (i == D_GPUTEMP || i == D_SENSOR ? v >= c.warnTemp : i == D_BATTERY ? v * 100 <= c.warnBattery && !o.onPower :
                        i == D_CPU || i == D_RAM || i == D_GPU || i == D_VRAM || i == D_DISK ? v * 100 >= c.warnUsage : 0);
         }
         if (o.d[D_GPUTEMP].warning) o.d[D_GPU].warning = 1;
-        o.version++;
-        EnterCriticalSection(&lock);
-        sysData = o;
-        LeaveCriticalSection(&lock);
+        publish(&o);
 
         if (pending && !InterlockedDecrement(&requested)) writeDiagnostics(&o);
 
-        ULONGLONG spent = GetTickCount64() - t, every = (ULONGLONG)(requested ? 500 : c.every * 1000);
-        WaitForSingleObject(wake, spent < every ? (DWORD)(every - spent) : 1);
+        const ULONGLONG next = t + (ULONGLONG)(requested ? 500 : c.every * 1000);
+        for (;;) {                      /* until the next reading, only the answer to the ping matters */
+            const HANDLE events[2] = {wake, pong};
+            const ULONGLONG now = GetTickCount64();
+            if (WaitForMultipleObjects(pong ? 2 : 1, events, FALSE, now < next ? (DWORD)(next - now) : 1) != WAIT_OBJECT_0 + 1) break;
+            finishPing(&o, HAS(items, D_PING) ? c.ping : L"");
+            publish(&o);
+        }
         /* Nobody is watching (paused, covered desktop or another wallpaper): sleep until they return */
-        if (!requested && GetTickCount() - (DWORD)lastUse > 3000) { WaitForSingleObject(wake, INFINITE); prev = 0; }
+        if (!requested && GetTickCount() - (DWORD)lastUse > 3000) {
+            WaitForSingleObject(wake, INFINITE);
+            prev = 0;
+            for (int i = 0; i < N_ITEMS; i++) if (o.d[i].n) record(&o.d[i], -1);     /* a gap in the graphs for the time asleep */
+        }
     }
     return 0;
 }
