@@ -28,7 +28,7 @@
 #define MAX_GLYPHS 4095
 #define PER_ROW 64                      /* letters per row in the atlas */
 #define WM_TRAY (WM_APP + 1)
-enum { M_PAUSE = 1, M_SETTINGS, M_RELOAD, M_STARTUP, M_QUIT, M_DIAGNOSTICS, M_WALLPAPER = 100, M_LANGUAGE = 200 };
+enum { M_PAUSE = 1, M_SETTINGS, M_STARTUP = 4, M_QUIT, M_DIAGNOSTICS, M_WALLPAPER = 100, M_LANGUAGE = 200 };
 
 static const wchar_t *APP_NAME = L"AsciiDesk";
 static const wchar_t *KEY_RUN = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -55,25 +55,70 @@ static void iniPath(wchar_t *r) {
     wcscpy(b ? b + 1 : r, L"asciidesk.ini");
 }
 
-/* If a value makes no sense, the previous one stays */
-static void assign(const Setting *a, const char *v) {
+/* Mistakes in asciidesk.ini, to tell the user instead of ignoring them */
+#define MAX_PROBLEMS 12
+static wchar_t problems[MAX_PROBLEMS][160];
+static int nProblems;
+
+static void problem(int line, const wchar_t *format, ...) {
+    va_list l;
+    if (!line) return;                  /* built-in value, not the file */
+    if (nProblems < MAX_PROBLEMS) {
+        wchar_t *p = problems[nProblems];
+        int n = swprintf(p, 160, L"Line %d: ", line);
+        va_start(l, format);
+        if (vswprintf(p + n, 160 - n, format, l) < 0) p[159] = 0;
+        va_end(l);
+    }
+    nProblems++;
+}
+
+const wchar_t *settingsReport(void) {
+    static wchar_t t[MAX_PROBLEMS * 162 + 64];
+    int n = 0;
+    t[0] = 0;
+    for (int i = 0; i < nProblems && i < MAX_PROBLEMS; i++) n += swprintf(t + n, 162, L"%ls\r\n", problems[i]);
+    if (nProblems > MAX_PROBLEMS) swprintf(t + n, 64, L"...and %d more\r\n", nProblems - MAX_PROBLEMS);
+    return t;
+}
+
+/* A piece of the file, short enough to show in a message */
+static const wchar_t *quoted(const char *v) {
+    static wchar_t w[41];
+    char t[40];
+    snprintf(t, sizeof t, "%s", v);
+    if (!MultiByteToWideChar(CP_UTF8, 0, t, -1, w, 41)) w[0] = 0;
+    return w;
+}
+
+/* If a value makes no sense, the built-in one stays. Line 0 is for the built-in values themselves */
+static void assign(const Setting *a, const char *v, int line) {
+    static const char *const YES[] = {"1", "true", "yes", "on", "si", "sí"}, *const NO[] = {"0", "false", "no", "off"};
     char t[MAX_TEXT + 1], *end;
     int n = 0;
     switch (a->type) {
-    case 'f': case 'b': {
+    case 'f': {
         snprintf(t, sizeof t, "%s", v);
         for (char *p = t; *p; p++) if (*p == ',') *p = '.';  /* accepts a decimal comma or point */
+        const char *digits = t + strspn(t, "+-");
+        /* Checked as text because strtof also reads "nan" and "inf" */
+        if (!strchr(".0123456789", *digits) || !*digits) { problem(line, L"\"%ls\" is not a number", quoted(v)); break; }
         float x = strtof(t, &end);
-        if (a->type == 'f') { if (end != t) *(float *)a->target = clampf(x, a->min, a->max); }
-        else if (end != t) *(int *)a->target = x != 0;
-        else if (!_stricmp(t, "true") || !_stricmp(t, "si")) *(int *)a->target = 1;
-        else if (!_stricmp(t, "false") || !_stricmp(t, "no")) *(int *)a->target = 0;
+        if (end == t) { problem(line, L"\"%ls\" is not a number", quoted(v)); break; }
+        if (*end) problem(line, L"\"%ls\" was read as %g", quoted(v), x);
+        else if (x < a->min || x > a->max) problem(line, L"%hs goes from %g to %g", a->key, a->min, a->max);
+        *(float *)a->target = clampf(x, a->min, a->max);
         break;
     }
+    case 'b':
+        for (size_t i = 0; i < sizeof YES / sizeof *YES; i++) if (!_stricmp(v, YES[i])) { *(int *)a->target = 1; return; }
+        for (size_t i = 0; i < sizeof NO / sizeof *NO; i++) if (!_stricmp(v, NO[i])) { *(int *)a->target = 0; return; }
+        problem(line, L"%hs should be 1 or 0, not \"%ls\"", a->key, quoted(v));
+        break;
     case 'c': {
-        if (*v == '#') v++;
-        long x = strtol(v, &end, 16);
-        if (end - v == 6) *(int *)a->target = (int)x;
+        const char *h = v + (*v == '#');
+        if (strlen(h) == 6 && strspn(h, "0123456789abcdefABCDEF") == 6) *(int *)a->target = (int)strtol(h, NULL, 16);
+        else problem(line, L"\"%ls\" is not a color like #ff9646", quoted(v));
         break;
     }
     case 'l':                           /* printable ASCII only */
@@ -83,58 +128,105 @@ static void assign(const Setting *a, const char *v) {
         break;
     case 't': {
         wchar_t w[MAX_TEXT + 1];
-        if (*v && MultiByteToWideChar(CP_UTF8, 0, v, -1, w, MAX_TEXT + 1)) wcscpy(a->target, w);
+        if (!*v) break;
+        if (MultiByteToWideChar(CP_UTF8, 0, v, -1, w, MAX_TEXT + 1)) wcscpy(a->target, w);
+        else problem(line, L"%hs is too long", a->key);
         break;
     }
     case 'm':
-        if (!MultiByteToWideChar(CP_UTF8, 0, v, -1, a->target, MAX_LIST + 1)) *(wchar_t *)a->target = 0;
+        if (MultiByteToWideChar(CP_UTF8, 0, v, -1, a->target, MAX_LIST + 1)) break;
+        *(wchar_t *)a->target = 0;
+        problem(line, L"%hs is longer than %d characters", a->key, MAX_LIST);
         break;
     }
 }
 
 static const Setting *section(const char *id) {
-    if (!strcmp(id, "general")) return GENERAL;
-    if (!strcmp(id, "data")) return DATA_SETTINGS;
-    for (int i = 0; i < N_WALLPAPERS; i++) if (!strcmp(id, WALLPAPERS[i]->id)) return WALLPAPERS[i]->settings;
+    if (!_stricmp(id, "general")) return GENERAL;
+    if (!_stricmp(id, "data")) return DATA_SETTINGS;
+    for (int i = 0; i < N_WALLPAPERS; i++) if (!_stricmp(id, WALLPAPERS[i]->id)) return WALLPAPERS[i]->settings;
     return NULL;
 }
 
-static void readFile(void) {
-    wchar_t r[MAX_PATH + 16];
-    char l[512];
-    const Setting *s = NULL;
-    language[0] = oldLocale[0] = 0;
-    for (const Setting *a = GENERAL; a->key; a++) assign(a, a->fallback);
-    for (const Setting *a = DATA_SETTINGS; a->key; a++) assign(a, a->fallback);
-    for (int i = 0; i < N_WALLPAPERS; i++) for (const Setting *a = WALLPAPERS[i]->settings; a->key; a++) assign(a, a->fallback);
-    iniPath(r);
-    FILE *f = _wfopen(r, L"rb");
-    if (!f) return;
-    while (fgets(l, sizeof l, f)) {
-        char *k = l, *v, *end;
-        if (!strncmp(k, "\xEF\xBB\xBF", 3)) k += 3;
-        while (*k == ' ' || *k == '\t') k++;
-        if (*k == '[') {
-            if ((end = strchr(k, ']'))) { *end = 0; s = section(modernName(k + 1)); }
-            continue;
-        }
-        v = strchr(k, '=');
-        if (!s || !v || *k == ';' || *k == '#') continue;
-        for (end = v; end > k && (end[-1] == ' ' || end[-1] == '\t'); end--) {}
-        *end = 0;
-        for (v++; *v == ' ' || *v == '\t'; v++) {}
-        if (*v == '"') {                /* anything goes between quotes, even ; */
-            end = strchr(++v, '"');
-            if (!end) continue;
-        } else {
-            end = v + strcspn(v, ";\r\n");
-            while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
-        }
-        *end = 0;
-        const char *name = modernName(k);
-        for (const Setting *a = s; a->key; a++) if (!strcmp(a->key, name)) assign(a, v);
+/* The whole file as UTF-8 text, or NULL. Notepad can also save as UTF-16 */
+static char *loadIni(const wchar_t *path) {
+    FILE *f = _wfopen(path, L"rb");
+    char *b = NULL;
+    long n = 0;
+    if (!f) return NULL;
+    if (!fseek(f, 0, SEEK_END) && (n = ftell(f)) >= 0 && n < 1 << 20 && (b = calloc(n + 2, 1))) {
+        rewind(f);
+        if (fread(b, 1, n, f) != (size_t)n) { free(b); b = NULL; }
     }
     fclose(f);
+    if (b && n >= 2 && ((!memcmp(b, "\xFF\xFE", 2)) || !memcmp(b, "\xFE\xFF", 2))) {
+        if (b[0] == '\xFE') for (long i = 0; i + 1 < n; i += 2) { char x = b[i]; b[i] = b[i + 1]; b[i + 1] = x; }
+        char *u = calloc(n * 2 + 1, 1);
+        if (u) WideCharToMultiByte(CP_UTF8, 0, (wchar_t *)b + 1, -1, u, n * 2 + 1, NULL, NULL);
+        free(b);
+        b = u;
+    }
+    return b;
+}
+
+/* Cuts the spaces at both ends */
+static char *trim(char *t) {
+    t += strspn(t, " \t\r");
+    for (char *e = t + strlen(t); e > t && strchr(" \t\r", e[-1]); ) *--e = 0;
+    return t;
+}
+
+static int iniBusy;                     /* it exists but could not be read: an editor may be saving it */
+
+static void readFile(void) {
+    wchar_t path[MAX_PATH + 16];
+    const Setting *s = NULL;
+    int known = 1;                      /* settings under an unknown section are not reported one by one */
+    iniPath(path);
+    char *b = loadIni(path);
+    iniBusy = !b && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (iniBusy) return;
+    nProblems = 0;
+    language[0] = oldLocale[0] = 0;
+    for (const Setting *a = GENERAL; a->key; a++) assign(a, a->fallback, 0);
+    for (const Setting *a = DATA_SETTINGS; a->key; a++) assign(a, a->fallback, 0);
+    for (int i = 0; i < N_WALLPAPERS; i++) for (const Setting *a = WALLPAPERS[i]->settings; a->key; a++) assign(a, a->fallback, 0);
+    if (!b) return;
+    char *next = strncmp(b, "\xEF\xBB\xBF", 3) ? b : b + 3;
+    for (int line = 1; next; line++) {
+        char *k = next, *v, *end;
+        if ((next = strchr(k, '\n'))) *next++ = 0;
+        k = trim(k);
+        if (!*k || *k == ';' || *k == '#') continue;
+        if (*k == '[') {
+            if ((end = strchr(k, ']'))) *end = 0;
+            k = trim(k + 1);
+            s = end ? section(modernName(k)) : NULL;
+            known = s != NULL;
+            if (!end) problem(line, L"the section name needs a closing ]");
+            else if (!s) problem(line, L"there is no section called [%ls]", quoted(k));
+            continue;
+        }
+        if (!known) continue;
+        if (!(v = strchr(k, '='))) { problem(line, L"\"%ls\" is not a setting; it needs a =", quoted(k)); continue; }
+        *v++ = 0;
+        k = trim(k);
+        v = trim(v);
+        if (!s) { problem(line, L"\"%ls\" is before the first [section]", quoted(k)); continue; }
+        if (*v == '"') {                /* anything goes between quotes, even ; */
+            if (!(end = strchr(++v, '"'))) { problem(line, L"%ls needs a closing quote", quoted(k)); continue; }
+            *end = 0;
+        } else {
+            v[strcspn(v, ";")] = 0;
+            v = trim(v);
+        }
+        const char *name = modernName(k);
+        const Setting *a = s;
+        while (a->key && _stricmp(a->key, name)) a++;
+        if (a->key) assign(a, v, line);
+        else problem(line, L"there is no setting called \"%ls\" in this section", quoted(k));
+    }
+    free(b);
 }
 
 static void readSettings(void) { readFile(); languageApply(); }
@@ -152,13 +244,20 @@ static void createIni(void) {
     CloseHandle(f);
 }
 
-/* Has asciidesk.ini been saved since the last check? */
+/* Has asciidesk.ini been saved, or deleted, since the last check? */
 static int iniChanged(void) {
     static FILETIME prev;
+    static int missing;
     WIN32_FILE_ATTRIBUTE_DATA d;
     wchar_t r[MAX_PATH + 16];
     iniPath(r);
-    if (!GetFileAttributesExW(r, GetFileExInfoStandard, &d) || !CompareFileTime(&d.ftLastWriteTime, &prev)) return 0;
+    if (!GetFileAttributesExW(r, GetFileExInfoStandard, &d)) {
+        if (++missing != 2) return 0;   /* many editors delete the file for a moment while they save */
+        memset(&prev, 0, sizeof prev);
+        return 1;
+    }
+    missing = 0;
+    if (!iniBusy && !CompareFileTime(&d.ftLastWriteTime, &prev)) return 0;
     prev = d.ftLastWriteTime;
     return 1;
 }
@@ -166,19 +265,13 @@ static int iniChanged(void) {
 /* Changes one setting of [general] in asciidesk.ini and leaves the rest of the file as it is */
 static int writeGeneral(const char *key, const char *value) {
     wchar_t path[MAX_PATH + 16], temp[MAX_PATH + 24];
-    char *b = NULL;
-    long n = 0;
-    int okay = 0;
     createIni();
     iniPath(path);
     swprintf(temp, MAX_PATH + 24, L"%ls.tmp", path);
-    FILE *f = _wfopen(path, L"rb");
-    if (!f) return 0;
-    if (!fseek(f, 0, SEEK_END) && (n = ftell(f)) >= 0 && n < 1 << 20 && (b = calloc(n + 1, 1))) {
-        rewind(f);
-        okay = fread(b, 1, n, f) == (size_t)n;
-    }
-    fclose(f);
+    FILE *f;
+    char *b = loadIni(path);
+    const long n = b ? (long)strlen(b) : 0;
+    int okay = b != NULL;
     /* Find the section, and the old value inside it: [from, to) is what gets replaced */
     char *section = NULL, *from = NULL, *to = NULL;
     for (char *l = b; okay && *l; ) {
@@ -187,8 +280,9 @@ static int writeGeneral(const char *key, const char *value) {
         k += strspn(k, " \t");
         if (*k == '[') {
             if (section) break;
-            if (!strncmp(k, "[general]", 9)) section = *end ? end + 1 : end;
-        } else if (section && !strncmp(k, key, strlen(key)) && k[strlen(key) + strspn(k + strlen(key), " \t")] == '=') {
+            k += 1 + strspn(k + 1, " \t");
+            if (!_strnicmp(k, "general", 7) && k[7 + strspn(k + 7, " \t")] == ']') section = *end ? end + 1 : end;
+        } else if (section && !_strnicmp(k, key, strlen(key)) && k[strlen(key) + strspn(k + strlen(key), " \t")] == '=') {
             from = strchr(k, '=') + 1;
             from += strspn(from, " \t");
             to = from + strcspn(from, ";\r\n");
@@ -385,12 +479,23 @@ static int prepareView(View *v) {
     return 1;
 }
 
+/* The first mistake in asciidesk.ini, at the top of the wallpaper until it is fixed */
+static void drawProblem(Grid *r) {
+    wchar_t t[240];
+    if (!nProblems) return;
+    if (nProblems > 1) swprintf(t, 240, L"asciidesk.ini - %ls (and %d more)", problems[0], nProblems - 1);
+    else swprintf(t, 240, L"asciidesk.ini - %ls", problems[0]);
+    const int n = (int)wcslen(t), row = r->rows > 1, from = n < r->cols ? (r->cols - n) / 2 : 0;
+    for (int i = 0; i < n && i < r->cols; i++) r->cells[row * r->cols + from + i] = (int16_t)(t[i] == L' ' ? -1 : glyph(t[i], 0xff6450));
+}
+
 /* Copies the cells that changed to the buffer and sends only those runs to the window */
 static void drawView(View *v, float dt) {
     Grid *r = &v->r;
     if (!v->state) return;
     memset(r->cells, 255, sizeof(int16_t) * r->cols * r->rows);
     wallpaper->advance(v->state, r, dt, animTime);
+    drawProblem(r);
     if (v->painted < nGlyphs) paintAtlas(v);
 
     const int cw = r->cw, ch = r->ch, step = r->cols * cw, atlasStride = cw * PER_ROW;
@@ -542,8 +647,11 @@ static void showWallpaper(void) {
     DestroyWindow(control);
 }
 
+static void notifyProblems(void);
+
 static void reload(void) {
     readSettings();
+    if (iniBusy) return;                /* iniChanged will ask for it again */
     if (windowed) {                     /* same window, new contents */
         DeleteObject(brush);
         brush = CreateSolidBrush(toRef(*wallpaper->color));
@@ -551,7 +659,7 @@ static void reload(void) {
         prepareView(views);
         InvalidateRect(views->window, NULL, FALSE);
     }
-    else showWallpaper();
+    else { showWallpaper(); notifyProblems(); }
 }
 
 /* -------------------------------- Pausing -------------------------------- */
@@ -621,6 +729,22 @@ static void trayIcon(DWORD what) {
     Shell_NotifyIconW(what, &n);
 }
 
+
+/* A notification with the first mistake found in asciidesk.ini. Windows may hide it, so the wallpaper and the menu show it too */
+static void notifyProblems(void) {
+    NOTIFYICONDATAW n = {0};
+    if (!nProblems || !control) return;
+    n.cbSize = sizeof n;
+    n.hWnd = control;
+    n.uID = 1;
+    n.uFlags = NIF_INFO;
+    n.dwInfoFlags = NIIF_WARNING;
+    wcscpy(n.szInfoTitle, L"Check asciidesk.ini");
+    if (nProblems > 1) swprintf(n.szInfo, 256, L"%ls\nThere are %d more: see Diagnostics in the menu.", problems[0], nProblems - 1);
+    else swprintf(n.szInfo, 256, L"%ls", problems[0]);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+
 static int startsWithWindows(void) {
     return RegGetValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk", RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS;
 }
@@ -642,6 +766,12 @@ static void toggleStartup(void) {
 static void menu(void) {
     POINT p;
     HMENU m = CreatePopupMenu();
+    if (nProblems) {
+        wchar_t t[64];
+        swprintf(t, 64, nProblems == 1 ? L"%d mistake in asciidesk.ini..." : L"%d mistakes in asciidesk.ini...", nProblems);
+        AppendMenuW(m, MF_STRING, M_DIAGNOSTICS, t);
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
     for (int i = 0; i < N_WALLPAPERS; i++)
         AppendMenuW(m, MF_STRING | (WALLPAPERS[i] == wallpaper ? MF_CHECKED : 0), M_WALLPAPER + i, WALLPAPERS[i]->name);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -651,7 +781,7 @@ static void menu(void) {
         AppendMenuW(languages, MF_STRING | (i == languageChosen() ? MF_CHECKED : 0), M_LANGUAGE + i, languageName(i));
     AppendMenuW(m, MF_POPUP, (UINT_PTR)languages, L"Wallpaper language");
     AppendMenuW(m, MF_STRING, M_SETTINGS, L"Settings...");
-    AppendMenuW(m, MF_STRING, M_DIAGNOSTICS, L"Sensor diagnostics...");
+    AppendMenuW(m, MF_STRING, M_DIAGNOSTICS, L"Diagnostics...");
     AppendMenuW(m, MF_STRING | (startsWithWindows() ? MF_CHECKED : 0), M_STARTUP, L"Start with Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, M_QUIT, L"Quit");
@@ -671,6 +801,7 @@ static LRESULT CALLBACK procControl(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_TRAY:
         if (l == WM_RBUTTONUP || l == WM_LBUTTONUP) menu();
+        else if (l == NIN_BALLOONUSERCLICK) SendMessageW(h, WM_COMMAND, M_SETTINGS, 0);
         return 0;
     case WM_COMMAND:
         if (LOWORD(w) >= M_WALLPAPER && LOWORD(w) < M_WALLPAPER + N_WALLPAPERS) {
@@ -690,7 +821,6 @@ static LRESULT CALLBACK procControl(HWND h, UINT m, WPARAM w, LPARAM l) {
         switch (LOWORD(w)) {
         case M_PAUSE: paused = !paused; trayIcon(NIM_MODIFY); break;
         case M_SETTINGS: { wchar_t r[MAX_PATH + 16]; createIni(); iniPath(r); ShellExecuteW(NULL, L"open", L"notepad.exe", r, NULL, SW_SHOWNORMAL); break; }
-        case M_RELOAD: reload(); break;
         case M_DIAGNOSTICS: runDiagnostics(); break;
         case M_STARTUP: toggleStartup(); break;
         case M_QUIT: DestroyWindow(h); break;
@@ -868,6 +998,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE x, PWSTR args, int showMode) {
         WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION);
         trayIcon(NIM_ADD);
         showWallpaper();
+        notifyProblems();
     }
     int r = mainLoop();
     if (single) CloseHandle(single);

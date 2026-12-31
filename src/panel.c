@@ -111,7 +111,7 @@ typedef struct {
     int item, style;                    /* item -1: unknown name */
     int c, f, w, h;                     /* position; h = height of the graph */
     int placed;
-    float smooth, limit, sinceChange;   /* sliding bar, scale, and time since the last change */
+    float smooth, limit, peak, sinceChange;   /* sliding bar, scale, and time since the last change */
     wchar_t text[32], prev[32], bad[24];
 } Piece;
 
@@ -137,7 +137,13 @@ static int isName(const wchar_t *w, const char *name) {
 
 static void readList(Panel *p, int z) {
     wchar_t t[MAX_LIST + 2] = {0};      /* with two zeros at the end */
-    wcscpy(t, p->v->zones[z]);
+    wchar_t *o = t;
+    for (const wchar_t *l = p->v->zones[z]; *l; l++) {      /* "cpu : graph" is the same as "cpu:graph" */
+        if (*l == L':') while (o > t && wcschr(L" \t", o[-1])) o--;
+        if (o > t && o[-1] == L':' && wcschr(L" \t", *l)) continue;
+        *o++ = *l;
+    }
+    *o = 0;
     for (wchar_t *k = t + wcsspn(t, L", \t"), *next; *k && p->n[z] < MAX_PIECES; k = next + wcsspn(next, L", \t")) {
         next = k + wcscspn(k, L", \t");
         *next++ = 0;
@@ -278,7 +284,9 @@ static float toScale(const Piece *q, float v) {
 static void updateScale(const Panel *p, Piece *q, int w, float dt) {
     const Reading *d = &p->d.d[q->item];
     float max = q->item == D_PING ? 40 : 100 * 1024.0f;
-    for (int i = d->n > w ? d->n - w : 0; i < d->n; i++) if (d->history[i] > max) max = d->history[i];
+    q->peak = 0;
+    for (int i = d->n > w ? d->n - w : 0; i < d->n; i++) if (d->history[i] > q->peak) q->peak = d->history[i];
+    if (q->peak > max) max = q->peak;
     max *= 1.1f;
     q->limit = q->limit <= 0 ? max : q->limit + (max - q->limit) * clampf(dt * 5, 0, 1);
 }
@@ -337,7 +345,7 @@ static int dotPattern(wchar_t l, uint16_t *q) {
     static const struct { wchar_t l; uint16_t q; int w; } P[] = {
         {L'0', 075557, 3}, {L'1', 026227, 3}, {L'2', 071747, 3}, {L'3', 071717, 3}, {L'4', 055711, 3}, {L'5', 074717, 3},
         {L'6', 074757, 3}, {L'7', 071122, 3}, {L'8', 075757, 3}, {L'9', 075717, 3}, {L'%', 051245, 3}, {L'-', 000700, 3},
-        {L'\u00B0', 075700, 3}, {L',', 000024, 2},
+        {L'\u00B0', 075700, 3}, {L',', 000024, 2}, {L'.', 000004, 1},
     };
     for (size_t i = 0; i < sizeof P / sizeof *P; i++) if (P[i].l == l) { *q = P[i].q; return P[i].w; }
     *q = 0;
@@ -434,7 +442,7 @@ static void paintPiece(Panel *p, Piece *q, float dt) {
     int n = drawText(p, q->c, q->f + q->h + 2, q->w, d->extra, gray);
     if (isNetwork) {                    /* what the top of the graph is worth */
         wchar_t t[24], s[40];
-        formatSize(t, 24, q->limit);
+        formatSize(t, 24, q->peak);
         swprintf(s, 40, tr(T_PEAK), t);
         const int m = (int)wcslen(s);
         if (n + m + 2 <= q->w) drawText(p, q->c + q->w - m, q->f + q->h + 2, m, s, p->tone[C_TEXT][NT / 2]);
@@ -453,8 +461,9 @@ static void destroy(void *e) {
 /* Fits the clock in a box: digits, seconds and date. Returns the rows it takes */
 static int placeClock(Panel *p, const Grid *g, Box k, int centered) {
     ClockCfg c = clockCfg;
+    const int date = c.date || !c.h24;  /* AM and PM go on the same line */
     const int gap = (int)p->v->secondsGap, dateGap = (int)p->v->dateGap;
-    const int footer = 1 + (c.seconds ? gap + 1 : 0) + (c.date ? (c.seconds ? dateGap : gap) + 1 : 0);
+    const int footer = 1 + (c.seconds ? gap + 1 : 0) + (date ? (c.seconds ? dateGap : gap) + 1 : 0);
     float height = k.w * 0.6f * 0.92f / 2.86f * 0.72f;  /* what the width allows... */
     int limit = (centered ? k.h * 6 / 10 : k.h / 3) - 5;    /* wider gaps do not shrink the digits while there is room */
     if (limit > k.h - footer) limit = k.h - footer;
@@ -562,4 +571,4 @@ static void advance(void *e, Grid *g, float dt, double t) {
 const Wallpaper COLUMN = {"column", L"Data column", COLUMN_SETTINGS, &column.fps, &column.rows, &column.background, NULL, createColumn, advance, destroy};
 const Wallpaper DASHBOARD = {"dashboard", L"Dashboard", DASHBOARD_SETTINGS, &dashboard.fps, &dashboard.rows, &dashboard.background, NULL, createDashboard, advance, destroy};
 
-void runDiagnostics(void) { sysUse(&dataCfg); sysDiagnostics(); }
+void runDiagnostics(void) { sysUse(&dataCfg); sysDiagnostics(settingsReport()); }

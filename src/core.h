@@ -21,7 +21,7 @@
 
 #define FULL_TURN 6.28318530718f
 #define MAX_TEXT 64
-#define MAX_LIST 256
+#define MAX_LIST 1000
 
 /* Grid of letters. Each cell holds a glyph number, or -1 if empty.
  * It may cover just a region of the screen: c0 and f0 say where it starts. */
@@ -35,7 +35,7 @@ typedef struct {
 typedef struct {
     const char *key;
     char type;
-    void *target;                       /* float, int, int 0xRRGGBB, char[65], wchar_t[65] or wchar_t[257] */
+    void *target;                       /* float, int, int 0xRRGGBB, char[65], wchar_t[65] or wchar_t[1001] */
     const char *fallback;
     float min, max;
 } Setting;
@@ -106,6 +106,7 @@ void clockDestroy(void *);
 
 extern const Setting DATA_SETTINGS[];   /* [data] section, shared by the layouts with system data */
 void runDiagnostics(void);
+const wchar_t *settingsReport(void);     /* mistakes found in asciidesk.ini, one per line */
 extern int demo;                        /* sample data, for testing */
 extern const Wallpaper DONUT, CLOCK, COLUMN, DASHBOARD;
 #endif

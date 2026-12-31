@@ -150,7 +150,6 @@ static int nGpus, gpuMain;
 static KmtCall kmtQuery;
 static int nvStatus = -1000, nvFound; /* NVIDIA return code; -1000: its library is not installed */
 static float nvDegrees;
-static LUID gpuLuid;
 static double gpuMemory;
 static int gpuDedicated, hasGpu;        /* dedicated memory, or shared with the system */
 static wchar_t gpuName[48];
@@ -176,7 +175,6 @@ static void findGpus(void) {
             best = (double)d.DedicatedVideoMemory;
             gpuDedicated = best >= 1e9;
             gpuMemory = gpuDedicated ? best : (double)d.SharedSystemMemory;
-            gpuLuid = d.AdapterLuid;
             hasGpu = 1;
             swprintf(gpuName, 48, L"%.40ls", d.Description);
             CharUpperW(gpuName);
@@ -275,6 +273,17 @@ static void readCounters(unsigned items) {
     if (cEngines || cMemory || cThermal) PdhCollectQueryData(query);
 }
 
+/* Windows may list the same GPU several times, for example with virtual displays: any of them counts as the main one.
+ * Returns its position in the list, or -1 if the counter belongs to another GPU */
+static int mainGpu(const wchar_t *luid) {
+    for (int i = 0; i < nGpus; i++) {
+        wchar_t self[48];
+        swprintf(self, 48, L"luid_0x%08X_0x%08X", (unsigned)gpus[i].luid.HighPart, (unsigned)gpus[i].luid.LowPart);
+        if (!_wcsnicmp(luid, self, wcslen(self))) return wcscmp(gpus[i].name, gpus[gpuMain].name) ? -1 : i;
+    }
+    return -1;
+}
+
 static void readGpu(SysData *o, unsigned items) {
     DWORD n;
     PDH_FMT_COUNTERVALUE_ITEM_W *l;
@@ -284,11 +293,9 @@ static void readGpu(SysData *o, unsigned items) {
         static struct { wchar_t engine[96]; double sum; } m[256];
         int nm = 0;
         double max = 0;
-        wchar_t self[48];
-        swprintf(self, 48, L"luid_0x%08X_0x%08X", (unsigned)gpuLuid.HighPart, (unsigned)gpuLuid.LowPart);
         for (DWORD i = 0; i < n; i++) {
             const wchar_t *id = wcsstr(l[i].szName, L"luid_");  /* pid_1234_luid_..._eng_0_engtype_3D */
-            if (!id || l[i].FmtValue.CStatus > PDH_CSTATUS_NEW_DATA || (hasGpu && _wcsnicmp(id, self, wcslen(self)))) continue;
+            if (!id || l[i].FmtValue.CStatus > PDH_CSTATUS_NEW_DATA || (hasGpu && mainGpu(id) < 0)) continue;
             int j = 0;
             while (j < nm && wcsncmp(m[j].engine, id, 95)) j++;
             if (j == nm) { if (nm == 256) continue; wcsncpy(m[nm].engine, id, 95); m[nm].engine[95] = 0; m[nm++].sum = 0; }
@@ -299,10 +306,11 @@ static void readGpu(SysData *o, unsigned items) {
         if (nm || g->available) { setPercent(g, (float)(max / 100)); wcscpy(g->extra, gpuName); }
     }
     if (hasGpu && gpuMemory > 0 && (l = counterArray(cMemory, &n))) {
-        wchar_t self[48];
-        double u = 0;
-        swprintf(self, 48, L"luid_0x%08X_0x%08X", (unsigned)gpuLuid.HighPart, (unsigned)gpuLuid.LowPart);
-        for (DWORD i = 0; i < n; i++) if (!_wcsnicmp(l[i].szName, self, wcslen(self))) u += l[i].FmtValue.doubleValue;
+        double used[MAX_GPUS] = {0}, u = 0;
+        for (DWORD i = 0; i < n; i++) {
+            const int k = mainGpu(l[i].szName);
+            if (k >= 0 && (used[k] += l[i].FmtValue.doubleValue) > u) u = used[k];
+        }
         free(l);
         setPercent(&o->d[D_VRAM], (float)(u / gpuMemory));
         usedOf(&o->d[D_VRAM], u, gpuMemory);
@@ -457,6 +465,7 @@ static void makeUp(SysData *o) {
 
 /* -------------------------------- Diagnostics -------------------------------- */
 
+static wchar_t settingsText[2048];       /* guarded by "lock" */
 static volatile LONG requested;         /* readings of everything left to do before writing it */
 
 static void writeDiagnostics(const SysData *o) {
@@ -481,6 +490,12 @@ static void writeDiagnostics(const SysData *o) {
     if (nvStatus == -1000) LINE(L"NVIDIA library: not installed");
     else LINE(L"NVIDIA library: code %d, GPUs %d, temperature %.0f", nvStatus, nvFound, nvDegrees);
     LINE(L"");
+    LINE(L"asciidesk.ini:");
+    char settings[sizeof settingsText * 2];
+    EnterCriticalSection(&lock);
+    WideCharToMultiByte(CP_UTF8, 0, settingsText, -1, settings, sizeof settings, NULL, NULL);
+    LeaveCriticalSection(&lock);
+    fprintf(f, "%s\r\n", *settings ? settings : "  no mistakes found\r\n");
     LINE(L"Data:");
     for (int i = 0; i < N_ITEMS; i++) LINE(L"  %-10ls %ls", N[i], o->d[i].available ? o->d[i].text : L"not provided by this PC");
 #undef LINE
@@ -489,7 +504,13 @@ static void writeDiagnostics(const SysData *o) {
 }
 
 /* Written by the reading thread, which owns the data; sysUse must have been called before */
-void sysDiagnostics(void) { InterlockedExchange(&requested, 3); SetEvent(wake); }
+void sysDiagnostics(const wchar_t *settings) {
+    EnterCriticalSection(&lock);
+    swprintf(settingsText, 2048, L"%.2000ls", settings);
+    LeaveCriticalSection(&lock);
+    InterlockedExchange(&requested, 3);
+    SetEvent(wake);
+}
 
 /* ----------------------------------- Thread ----------------------------------- */
 

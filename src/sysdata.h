@@ -28,5 +28,5 @@ typedef struct { unsigned items; float every, warnUsage, warnTemp, warnBattery; 
 void sysUse(const DataCfg *);                      /* starts the thread or updates its settings */
 void formatSize(wchar_t *t, int n, double bytes);  /* "4.2 GB" */
 int sysCopy(SysData *);                            /* copies the latest data if new; calling it keeps the thread awake */
-void sysDiagnostics(void);                         /* opens a report of what each sensor answers in Notepad */
+void sysDiagnostics(const wchar_t *settings);                         /* opens a report of what each sensor answers in Notepad */
 #endif

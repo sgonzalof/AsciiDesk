@@ -59,7 +59,7 @@ Open `build\asciidesk.exe`. An icon appears next to the Windows clock; click it 
 | Pause / Resume | Stop or continue the animation |
 | Wallpaper language | Language of the date and labels |
 | Settings... | Open the settings file |
-| Sensor diagnostics... | Show what each sensor on your PC reports |
+| Diagnostics... | Show the mistakes in your settings and what each sensor on your PC reports |
 | Start with Windows | Launch it when you sign in |
 | Quit | Close the program and restore your desktop |
 
@@ -73,7 +73,9 @@ asciidesk.exe --window dashboard --demo    use sample data
 
 ## Settings
 
-All settings live in `asciidesk.ini`, next to the program, with a comment in English on nearly every line. Save the file and the changes are applied at once. If you delete it, *Settings...* creates a new one with the default values.
+All settings live in `asciidesk.ini`, next to the program, with a comment in English on nearly every line. Save the file and the changes are applied at once. If you delete it, AsciiDesk goes back to the default values, and *Settings...* creates a new file.
+
+If something in the file is wrong, the top of the wallpaper tells you which line to check until you fix it. AsciiDesk also sends a notification, and *Diagnostics...* lists every mistake.
 
 ### Language
 
@@ -148,7 +150,7 @@ The `[data]` section sets the data colors, the refresh interval and the warning 
 
 ## Troubleshooting
 
-**Something I added is not shown.** Data your PC does not provide is hidden. Open *Sensor diagnostics...* to see what each sensor answers. If there is not enough room, the last items in the list are dropped.
+**Something I added is not shown.** Data your PC does not provide is hidden. Open *Diagnostics...* to see what each sensor answers. If there is not enough room, the last items in the list are dropped.
 
 **There is no GPU temperature.** Many integrated GPUs do not report it to Windows. Try `sensor` instead.
 

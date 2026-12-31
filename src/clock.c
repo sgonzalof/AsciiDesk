@@ -228,10 +228,11 @@ static void put(Grid *g, float x, float y, int what) {
 
 static void writeDate(Clock *r, const SYSTEMTIME *s) {
     wchar_t day[48] = L"", month[48] = L"";
-    const wchar_t *loc = dateLocale();
+    const wchar_t *loc = dateLocale(), *half = r->cfg.h24 ? L"" : s->wHour < 12 ? L"AM" : L"PM";
+    if (!r->cfg.date) { wcscpy(r->text, half); return; }
     GetDateFormatEx(loc, 0, s, L"dddd", day, 48, NULL);
     if (!GetDateFormatEx(loc, DATE_MONTHDAY, s, NULL, month, 48, NULL)) GetDateFormatEx(loc, 0, s, L"d MMMM", month, 48, NULL);
-    swprintf(r->text, 96, L"%ls, %ls", day, month);
+    swprintf(r->text, 96, L"%ls, %ls%ls%ls", day, month, *half ? L"  " : L"", half);
     CharUpperW(r->text);
 }
 
@@ -292,7 +293,7 @@ void clockAdvance(void *e, Grid *g, float dt) {
         r->lastSecond = sec;
         setTime(r, g, &s, 0);
         r->spark = 0;
-        if (r->cfg.date) writeDate(r, &s);
+        writeDate(r, &s);
     }
 
     const float width = g->cols * CELL_W;
@@ -340,7 +341,7 @@ void clockAdvance(void *e, Grid *g, float dt) {
     const int dateRow = r->cfg.dateGap ? r->cfg.dateGap : 5;
     const int base = (int)floorf(r->y0 + r->digitH + (r->cfg.secondsGap > 0 ? r->cfg.secondsGap : g->rows * 0.075f) + 0.5f), middle = (int)(g->cols * r->cfg.centerX + 0.5f);
     if (r->cfg.seconds) drawSeconds(r, g, base, middle, sec, dt);
-    if (r->cfg.date && base + dateRow >= 0 && base + dateRow < g->rows) {
+    if (base + dateRow >= 0 && base + dateRow < g->rows) {
         const int n = (int)wcslen(r->text), step = r->cfg.textWidth && n * 2 > r->cfg.textWidth ? 1 : 2;
         int c = middle - n * step / 2 + (step == 2);  /* spaced letters, if they fit */
         for (const wchar_t *l = r->text; *l; l++, c += step) {
