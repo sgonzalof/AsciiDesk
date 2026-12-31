@@ -479,12 +479,23 @@ static int prepareView(View *v) {
     return 1;
 }
 
+/* The first mistake in asciidesk.ini, at the top of the wallpaper until it is fixed */
+static void drawProblem(Grid *r) {
+    wchar_t t[240];
+    if (!nProblems) return;
+    if (nProblems > 1) swprintf(t, 240, L"asciidesk.ini - %ls (and %d more)", problems[0], nProblems - 1);
+    else swprintf(t, 240, L"asciidesk.ini - %ls", problems[0]);
+    const int n = (int)wcslen(t), row = r->rows > 1, from = n < r->cols ? (r->cols - n) / 2 : 0;
+    for (int i = 0; i < n && i < r->cols; i++) r->cells[row * r->cols + from + i] = (int16_t)(t[i] == L' ' ? -1 : glyph(t[i], 0xff6450));
+}
+
 /* Copies the cells that changed to the buffer and sends only those runs to the window */
 static void drawView(View *v, float dt) {
     Grid *r = &v->r;
     if (!v->state) return;
     memset(r->cells, 255, sizeof(int16_t) * r->cols * r->rows);
     wallpaper->advance(v->state, r, dt, animTime);
+    drawProblem(r);
     if (v->painted < nGlyphs) paintAtlas(v);
 
     const int cw = r->cw, ch = r->ch, step = r->cols * cw, atlasStride = cw * PER_ROW;
@@ -719,7 +730,7 @@ static void trayIcon(DWORD what) {
 }
 
 
-/* A notification with the first mistake found in asciidesk.ini */
+/* A notification with the first mistake found in asciidesk.ini. Windows may hide it, so the wallpaper and the menu show it too */
 static void notifyProblems(void) {
     NOTIFYICONDATAW n = {0};
     if (!nProblems || !control) return;
@@ -727,7 +738,7 @@ static void notifyProblems(void) {
     n.hWnd = control;
     n.uID = 1;
     n.uFlags = NIF_INFO;
-    n.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+    n.dwInfoFlags = NIIF_WARNING;
     wcscpy(n.szInfoTitle, L"Check asciidesk.ini");
     if (nProblems > 1) swprintf(n.szInfo, 256, L"%ls\nThere are %d more: see Diagnostics in the menu.", problems[0], nProblems - 1);
     else swprintf(n.szInfo, 256, L"%ls", problems[0]);
@@ -755,6 +766,12 @@ static void toggleStartup(void) {
 static void menu(void) {
     POINT p;
     HMENU m = CreatePopupMenu();
+    if (nProblems) {
+        wchar_t t[64];
+        swprintf(t, 64, nProblems == 1 ? L"%d mistake in asciidesk.ini..." : L"%d mistakes in asciidesk.ini...", nProblems);
+        AppendMenuW(m, MF_STRING, M_DIAGNOSTICS, t);
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
     for (int i = 0; i < N_WALLPAPERS; i++)
         AppendMenuW(m, MF_STRING | (WALLPAPERS[i] == wallpaper ? MF_CHECKED : 0), M_WALLPAPER + i, WALLPAPERS[i]->name);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);

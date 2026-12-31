@@ -75,7 +75,7 @@ asciidesk.exe --window dashboard --demo    use sample data
 
 All settings live in `asciidesk.ini`, next to the program, with a comment in English on nearly every line. Save the file and the changes are applied at once. If you delete it, AsciiDesk goes back to the default values, and *Settings...* creates a new file.
 
-If something in the file is wrong, a notification tells you which line to check, and *Diagnostics...* lists every mistake.
+If something in the file is wrong, the top of the wallpaper tells you which line to check until you fix it. AsciiDesk also sends a notification, and *Diagnostics...* lists every mistake.
 
 ### Language
 
