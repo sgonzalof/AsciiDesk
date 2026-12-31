@@ -137,7 +137,13 @@ static int isName(const wchar_t *w, const char *name) {
 
 static void readList(Panel *p, int z) {
     wchar_t t[MAX_LIST + 2] = {0};      /* with two zeros at the end */
-    wcscpy(t, p->v->zones[z]);
+    wchar_t *o = t;
+    for (const wchar_t *l = p->v->zones[z]; *l; l++) {      /* "cpu : graph" is the same as "cpu:graph" */
+        if (*l == L':') while (o > t && wcschr(L" \t", o[-1])) o--;
+        if (o > t && o[-1] == L':' && wcschr(L" \t", *l)) continue;
+        *o++ = *l;
+    }
+    *o = 0;
     for (wchar_t *k = t + wcsspn(t, L", \t"), *next; *k && p->n[z] < MAX_PIECES; k = next + wcsspn(next, L", \t")) {
         next = k + wcscspn(k, L", \t");
         *next++ = 0;
@@ -565,4 +571,4 @@ static void advance(void *e, Grid *g, float dt, double t) {
 const Wallpaper COLUMN = {"column", L"Data column", COLUMN_SETTINGS, &column.fps, &column.rows, &column.background, NULL, createColumn, advance, destroy};
 const Wallpaper DASHBOARD = {"dashboard", L"Dashboard", DASHBOARD_SETTINGS, &dashboard.fps, &dashboard.rows, &dashboard.background, NULL, createDashboard, advance, destroy};
 
-void runDiagnostics(void) { sysUse(&dataCfg); sysDiagnostics(); }
+void runDiagnostics(void) { sysUse(&dataCfg); sysDiagnostics(settingsReport()); }

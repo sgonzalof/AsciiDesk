@@ -465,6 +465,7 @@ static void makeUp(SysData *o) {
 
 /* -------------------------------- Diagnostics -------------------------------- */
 
+static wchar_t settingsText[2048];       /* guarded by "lock" */
 static volatile LONG requested;         /* readings of everything left to do before writing it */
 
 static void writeDiagnostics(const SysData *o) {
@@ -489,6 +490,12 @@ static void writeDiagnostics(const SysData *o) {
     if (nvStatus == -1000) LINE(L"NVIDIA library: not installed");
     else LINE(L"NVIDIA library: code %d, GPUs %d, temperature %.0f", nvStatus, nvFound, nvDegrees);
     LINE(L"");
+    LINE(L"asciidesk.ini:");
+    char settings[sizeof settingsText * 2];
+    EnterCriticalSection(&lock);
+    WideCharToMultiByte(CP_UTF8, 0, settingsText, -1, settings, sizeof settings, NULL, NULL);
+    LeaveCriticalSection(&lock);
+    fprintf(f, "%s\r\n", *settings ? settings : "  no mistakes found\r\n");
     LINE(L"Data:");
     for (int i = 0; i < N_ITEMS; i++) LINE(L"  %-10ls %ls", N[i], o->d[i].available ? o->d[i].text : L"not provided by this PC");
 #undef LINE
@@ -497,7 +504,13 @@ static void writeDiagnostics(const SysData *o) {
 }
 
 /* Written by the reading thread, which owns the data; sysUse must have been called before */
-void sysDiagnostics(void) { InterlockedExchange(&requested, 3); SetEvent(wake); }
+void sysDiagnostics(const wchar_t *settings) {
+    EnterCriticalSection(&lock);
+    swprintf(settingsText, 2048, L"%.2000ls", settings);
+    LeaveCriticalSection(&lock);
+    InterlockedExchange(&requested, 3);
+    SetEvent(wake);
+}
 
 /* ----------------------------------- Thread ----------------------------------- */
 
