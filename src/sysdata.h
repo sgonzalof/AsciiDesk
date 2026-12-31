@@ -23,7 +23,7 @@ typedef struct {
     int nCores, onPower;
 } SysData;
 
-typedef struct { float every, warnUsage, warnTemp, warnBattery; wchar_t ping[MAX_LIST + 1], drive[MAX_TEXT + 1]; } DataCfg;
+typedef struct { unsigned items; float every, warnUsage, warnTemp, warnBattery; wchar_t ping[MAX_LIST + 1], drive[MAX_TEXT + 1]; } DataCfg;   /* items: a bit for each D_ in use */
 
 void sysUse(const DataCfg *);                      /* starts the thread or updates its settings */
 void formatSize(wchar_t *t, int n, double bytes);  /* "4.2 GB" */
