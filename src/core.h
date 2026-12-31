@@ -31,7 +31,8 @@ typedef struct {
     int16_t *cells;
 } Grid;
 
-/* One line of the .ini. Types: f number, b yes/no, c color, l ASCII letters, t text, m long text */
+/* One line of the .ini. Types: f number, b yes/no, c color, l ASCII letters, t text, m long text,
+ * a IPv4 address or nothing */
 typedef struct {
     const char *key;
     char type;
@@ -107,6 +108,7 @@ void clockDestroy(void *);
 extern const Setting DATA_SETTINGS[];   /* [data] section, shared by the layouts with system data */
 void runDiagnostics(void);
 const wchar_t *settingsReport(void);     /* mistakes found in asciidesk.ini, one per line */
+extern int refreshing;                  /* the wallpaper is being created again only to apply a setting: skip the entrance */
 extern int demo;                        /* sample data, for testing */
 extern const Wallpaper DONUT, CLOCK, COLUMN, DASHBOARD;
 #endif

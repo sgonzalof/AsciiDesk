@@ -38,6 +38,7 @@ static const Wallpaper *const WALLPAPERS[] = {&DONUT, &CLOCK, &COLUMN, &DASHBOAR
 #define N_WALLPAPERS ((int)(sizeof WALLPAPERS / sizeof *WALLPAPERS))
 static const Wallpaper *wallpaper;
 int demo;
+int refreshing;
 
 /* ------------------------------ Settings ------------------------------ */
 
@@ -73,12 +74,15 @@ static void problem(int line, const wchar_t *format, ...) {
     nProblems++;
 }
 
+/* For the diagnostics: which file is in use and what is wrong in it */
 const wchar_t *settingsReport(void) {
-    static wchar_t t[MAX_PROBLEMS * 162 + 64];
-    int n = 0;
-    t[0] = 0;
-    for (int i = 0; i < nProblems && i < MAX_PROBLEMS; i++) n += swprintf(t + n, 162, L"%ls\r\n", problems[i]);
-    if (nProblems > MAX_PROBLEMS) swprintf(t + n, 64, L"...and %d more\r\n", nProblems - MAX_PROBLEMS);
+    static wchar_t t[MAX_PATH + MAX_PROBLEMS * 164 + 96];
+    wchar_t path[MAX_PATH + 16];
+    iniPath(path);
+    int n = swprintf(t, MAX_PATH + 24, L"  %ls\r\n", path);
+    if (!nProblems) wcscpy(t + n, L"  no mistakes found\r\n");
+    for (int i = 0; i < nProblems && i < MAX_PROBLEMS; i++) n += swprintf(t + n, 164, L"  %ls\r\n", problems[i]);
+    if (nProblems > MAX_PROBLEMS) swprintf(t + n, 64, L"  ...and %d more\r\n", nProblems - MAX_PROBLEMS);
     return t;
 }
 
@@ -133,6 +137,15 @@ static void assign(const Setting *a, const char *v, int line) {
         else problem(line, L"%hs is too long", a->key);
         break;
     }
+    case 'a': {
+        unsigned n[4];
+        char more;
+        if (*v && (sscanf(v, "%3u.%3u.%3u.%3u%c", &n[0], &n[1], &n[2], &n[3], &more) != 4 || n[0] > 255 || n[1] > 255 || n[2] > 255 || n[3] > 255)) {
+            problem(line, L"%hs should be an address like 1.1.1.1, not \"%ls\"", a->key, quoted(v));
+            break;
+        }
+    }
+    /* fall through */
     case 'm':
         if (MultiByteToWideChar(CP_UTF8, 0, v, -1, a->target, MAX_LIST + 1)) break;
         *(wchar_t *)a->target = 0;
@@ -229,7 +242,14 @@ static void readFile(void) {
     free(b);
 }
 
-static void readSettings(void) { readFile(); languageApply(); }
+static FILETIME iniLoaded;              /* date of the file in use; all zeros if there is none */
+static int iniDate(FILETIME *);
+
+static void readSettings(void) {
+    iniDate(&iniLoaded);                /* before reading, so that a later save is noticed */
+    readFile();
+    languageApply();
+}
 
 /* If asciidesk.ini is missing, create it from the copy embedded in the program */
 static void createIni(void) {
@@ -244,22 +264,39 @@ static void createIni(void) {
     CloseHandle(f);
 }
 
-/* Has asciidesk.ini been saved, or deleted, since the last check? */
-static int iniChanged(void) {
-    static FILETIME prev;
-    static int missing;
-    WIN32_FILE_ATTRIBUTE_DATA d;
+static int iniSettling;                 /* it has just changed: wait a moment in case the editor is not done */
+
+static int iniDate(FILETIME *d) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
     wchar_t r[MAX_PATH + 16];
     iniPath(r);
-    if (!GetFileAttributesExW(r, GetFileExInfoStandard, &d)) {
-        if (++missing != 2) return 0;   /* many editors delete the file for a moment while they save */
-        memset(&prev, 0, sizeof prev);
-        return 1;
-    }
-    missing = 0;
-    if (!iniBusy && !CompareFileTime(&d.ftLastWriteTime, &prev)) return 0;
-    prev = d.ftLastWriteTime;
+    memset(d, 0, sizeof *d);
+    if (!GetFileAttributesExW(r, GetFileExInfoStandard, &a)) return 0;
+    *d = a.ftLastWriteTime;
     return 1;
+}
+
+/* Has asciidesk.ini been saved, or deleted, since it was last read? */
+static int iniChanged(void) {
+    static FILETIME seen;
+    FILETIME d;
+    iniDate(&d);
+    if (!iniBusy && !CompareFileTime(&d, &iniLoaded)) { iniSettling = 0; return 0; }
+    if (!iniSettling || CompareFileTime(&d, &seen)) { seen = d; iniSettling = 1; return 0; }
+    iniSettling = 0;
+    return 1;
+}
+
+/* A number that changes when any setting does. Comments and spaces in the file do not count */
+static uint32_t hashSettings(void) {
+    uint32_t h = 2166136261u;
+    for (int k = -2; k < N_WALLPAPERS; k++)
+        for (const Setting *a = k == -2 ? GENERAL : k == -1 ? DATA_SETTINGS : WALLPAPERS[k]->settings; a->key; a++) {
+            const unsigned char *b = a->target;
+            const size_t n = strchr("fbc", a->type) ? 4 : a->type == 'l' ? strlen(a->target) + 1 : (wcslen(a->target) + 1) * sizeof(wchar_t);
+            for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+        }
+    return h;
 }
 
 /* Changes one setting of [general] in asciidesk.ini and leaves the rest of the file as it is */
@@ -649,17 +686,30 @@ static void showWallpaper(void) {
 
 static void notifyProblems(void);
 
+/* Applies the settings to the windows that are already there. The new image is drawn before it is shown, so there is no flicker */
+static int refreshViews(void) {
+    if (brush) DeleteObject(brush);
+    brush = CreateSolidBrush(toRef(*wallpaper->color));
+    forgetGlyphs();
+    int okay = nViews > 0;
+    refreshing = 1;
+    for (int i = 0; i < nViews && okay; i++) okay = IsWindow(views[i].window) && prepareView(&views[i]);
+    refreshing = 0;
+    for (int i = 0; i < nViews && okay; i++) {
+        drawView(&views[i], 0);
+        InvalidateRect(views[i].window, NULL, FALSE);
+        UpdateWindow(views[i].window);
+    }
+    return okay;
+}
+
 static void reload(void) {
+    const uint32_t before = hashSettings();
+    const int monitors = allMonitors;
     readSettings();
     if (iniBusy) return;                /* iniChanged will ask for it again */
-    if (windowed) {                     /* same window, new contents */
-        DeleteObject(brush);
-        brush = CreateSolidBrush(toRef(*wallpaper->color));
-        forgetGlyphs();
-        prepareView(views);
-        InvalidateRect(views->window, NULL, FALSE);
-    }
-    else { showWallpaper(); notifyProblems(); }
+    if (hashSettings() != before && (monitors != allMonitors || !refreshViews()) && !windowed) showWallpaper();
+    if (!windowed) notifyProblems();
 }
 
 /* -------------------------------- Pausing -------------------------------- */
@@ -814,7 +864,7 @@ static LRESULT CALLBACK procControl(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (LOWORD(w) >= M_LANGUAGE && languageName(LOWORD(w) - M_LANGUAGE)) {
             char id[16];
             WideCharToMultiByte(CP_UTF8, 0, languageId(LOWORD(w) - M_LANGUAGE), -1, id, sizeof id, NULL, NULL);
-            if (writeGeneral("language", id)) { iniChanged(); reload(); }
+            if (writeGeneral("language", id)) reload();
             else MessageBoxW(NULL, L"The language could not be saved in asciidesk.ini.", APP_NAME, MB_ICONWARNING);
             return 0;
         }
@@ -889,7 +939,7 @@ static int mainLoop(void) {
         if (now >= nextCheck) {
             if (iniChanged()) reload();  /* saving the .ini is enough */
             visible = isVisible();
-            nextCheck = now + 0.5;
+            nextCheck = now + (iniSettling ? 0.2 : 0.5);
         }
         if (paused || locked) visible = 0;
         if (!visible) {
@@ -962,7 +1012,6 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE x, PWSTR args, int showMode) {
     }
     if (!windowed) quitOldVersions();
     adoptOldIni();
-    iniChanged();
     readSettings();
     wallpaper = savedWallpaper();
     if (!wallpaper) wallpaper = WALLPAPERS[0];

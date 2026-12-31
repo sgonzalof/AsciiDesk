@@ -279,6 +279,11 @@ void *clockCreate(const Grid *g, const ClockCfg *cfg) {
     r->spark = 9;
     GetLocalTime(&s);
     setTime(r, g, &s, 1);
+    if (refreshing) for (int i = 0; i < 5; i++) for (int j = 0; j < r->slots[i].n; j++) {      /* already in place */
+        Grain *a = &r->slots[i].g[j];
+        a->x = a->tx; a->y = a->ty;
+        a->e = RESTING;
+    }
     return r;
 }
 
