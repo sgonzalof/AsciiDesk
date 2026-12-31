@@ -15,7 +15,7 @@ AsciiDesk draws moving text art behind your desktop icons: a clock made of sand,
 - **Your layout.** Choose which data to show, where, in which color, and as a graph, line, bar, number or text.
 - **Instant settings.** Edit a text file, save it, and the wallpaper updates.
 - **No administrator rights.** No drivers are installed.
-- **Seven languages.** The date and the labels on the wallpaper can be in English, Spanish, French, German, Italian, Portuguese or Catalan.
+- **English and Spanish.** The date and the labels on the wallpaper can be in either language.
 - **Multi-monitor.** Runs on every screen or only on the primary one.
 
 ## Wallpapers
@@ -81,7 +81,7 @@ Choose it in the menu, under *Wallpaper language*, or in the settings file:
 language = auto
 ```
 
-`auto` follows Windows. The other values are `en`, `es`, `fr`, `de`, `it`, `pt` and `ca`. Add a region to change the date format: `en` shows *December 28*, and `en-GB` shows *28 December*. This only affects the text on the wallpaper; the menu and the settings are always in English.
+`auto` follows Windows, and uses English if Windows is in another language. The other values are `en` and `es`. Add a region to change the date format: `en` shows *December 28*, and `en-GB` shows *28 December*. This only affects the text on the wallpaper; the menu and the settings are always in English.
 
 ### Choosing what to show
 
@@ -200,7 +200,7 @@ Every pull request is built and tested on GitHub, including installing and runni
 
 **Add a wallpaper:** create a `.c` file that fills in a `Wallpaper` structure (see `core.h`), add it to the `WALLPAPERS` list in `core.c`, and include the file in `build.bat`, `build.sh`, `test.bat` and `test.sh`.
 
-**Add a language:** in `lang.c`, add a row to `LANGUAGES`, a column to `TEXT`, and update `N_LANGUAGES`.
+**Add a language:** in `lang.c`, add a row to `LANGUAGES`, a column to `TEXT`, and update `N_LANGUAGES`. Then add it to the message in `assign`, in `core.c`.
 
 ## License
 

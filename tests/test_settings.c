@@ -63,6 +63,16 @@ static void testMistakes(void) {
     CHECK(nProblems == 0 && !*words("data", "ping"));
 }
 
+static void testLanguage(void) {
+    load("[general]\nlanguage = fr\n");
+    CHECK(says(L"language should be auto, en or es"));
+    CHECK(languageChosen() == 0);
+    load("[general]\nlanguage = en-GB\n");
+    CHECK(nProblems == 0 && languageChosen() == 1);
+    load("[reloj]\nidioma = ca-ES\n");   /* old file with a language that is gone */
+    CHECK(nProblems == 0 && !wcscmp(dateLocale(), L"en-US"));
+}
+
 static void testOldNames(void) {
     load("[cabina]\nizquierda = cpu:grafica\nfilas = 80\n[datos]\ncada = 5\n");
     CHECK(nProblems == 0);
@@ -92,14 +102,14 @@ static void testWrite(void) {
     wchar_t path[MAX_PATH + 16];
     iniPath(path);
     load("; top\r\n[ General ]\r\nLanguage = auto   ; text\r\n[donut]\r\nfps = 30\r\n");
-    CHECK(writeGeneral("language", "fr"));
+    CHECK(writeGeneral("language", "es"));
     char *b = loadIni(path);
-    CHECK(b && !strcmp(b, "; top\r\n[ General ]\r\nLanguage = fr     ; text\r\n[donut]\r\nfps = 30\r\n"));
+    CHECK(b && !strcmp(b, "; top\r\n[ General ]\r\nLanguage = es     ; text\r\n[donut]\r\nfps = 30\r\n"));
     free(b);
     load("[donut]\r\nfps = 30\r\n");
-    CHECK(writeGeneral("language", "de"));
+    CHECK(writeGeneral("language", "en"));
     readSettings();
-    CHECK(!wcscmp(language, L"de") && number("donut", "fps") == 30);
+    CHECK(!wcscmp(language, L"en") && number("donut", "fps") == 30);
 }
 
 /* The file that ships with the program has no mistakes and matches the built-in values */
@@ -119,6 +129,7 @@ static void testShipped(void) {
 void testSettings(void) {
     testValues();
     testMistakes();
+    testLanguage();
     testOldNames();
     testUtf16();
     testHash();

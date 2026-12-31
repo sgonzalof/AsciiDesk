@@ -46,7 +46,7 @@ static int allMonitors, pauseOnBattery;
 static const Setting GENERAL[] = {
     {"allMonitors", 'b', &allMonitors, "1", 0, 0},
     {"pauseOnBattery", 'b', &pauseOnBattery, "0", 0, 0},
-    {"language", 't', language, "", 0, 0},
+    {"language", 'i', language, "", 0, 0},
     {0}
 };
 
@@ -130,10 +130,13 @@ static void assign(const Setting *a, const char *v, int line) {
         t[n] = 0;
         if (n) memcpy(a->target, t, n + 1);
         break;
-    case 't': {
+    case 'i': case 't': {
         wchar_t w[MAX_TEXT + 1];
         if (!*v) break;
-        if (MultiByteToWideChar(CP_UTF8, 0, v, -1, w, MAX_TEXT + 1)) wcscpy(a->target, w);
+        if (MultiByteToWideChar(CP_UTF8, 0, v, -1, w, MAX_TEXT + 1)) {
+            if (a->type == 't' || languageIsKnown(w)) wcscpy(a->target, w);
+            else problem(line, L"%hs should be auto, en or es, not \"%ls\"", a->key, quoted(v));
+        }
         else problem(line, L"%hs is too long", a->key);
         break;
     }
