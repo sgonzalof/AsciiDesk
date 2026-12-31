@@ -21,6 +21,8 @@ static SysData sysData;                 /* guarded by "lock" */
 static DataCfg cfg;                     /* guarded by "lock" */
 static volatile LONG lastUse;
 
+#define HAS(items, i) ((items) >> (i) & 1)
+
 /* ------------------------------ Helpers ------------------------------ */
 
 static void record(Reading *d, float v) {
@@ -73,21 +75,22 @@ typedef NTSTATUS(NTAPI *NtQueryFn)(int, PVOID, ULONG, PULONG);
 
 static double toNumber(FILETIME f) { return (double)(((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime); }
 
-static void readCpu(SysData *o) {
+static void readCpu(SysData *o, unsigned items) {
     static double prevIdle, prevTotal;
     static CoreTimes prev[MAX_CORES], now[MAX_CORES];
     static NtQueryFn queryFn;
     static int nPrev;
     FILETIME i, k, u;
-    if (GetSystemTimes(&i, &k, &u)) {   /* kernel time already includes idle time */
+    if (HAS(items, D_CPU) && GetSystemTimes(&i, &k, &u)) {   /* kernel time already includes idle time */
         double idleNow = toNumber(i), t = toNumber(k) + toNumber(u);
         if (prevTotal && t > prevTotal) setPercent(&o->d[D_CPU], (float)(1 - (idleNow - prevIdle) / (t - prevTotal)));
         prevIdle = idleNow; prevTotal = t;
     }
     PERFORMANCE_INFORMATION p = {0};
     p.cb = sizeof p;
-    if (K32GetPerformanceInfo(&p, sizeof p)) swprintf(o->d[D_CPU].extra, 48, tr(T_PROCESSES), (unsigned)p.ProcessCount, (unsigned)p.ThreadCount);
+    if (HAS(items, D_CPU) && K32GetPerformanceInfo(&p, sizeof p)) swprintf(o->d[D_CPU].extra, 48, tr(T_PROCESSES), (unsigned)p.ProcessCount, (unsigned)p.ThreadCount);
 
+    if (!HAS(items, D_CORES)) return;
     if (!queryFn) queryFn = (NtQueryFn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
     ULONG n = 0;
     if (queryFn && queryFn(8, now, sizeof now, &n) >= 0) {  /* 8: per-core times */
@@ -250,7 +253,29 @@ static PDH_FMT_COUNTERVALUE_ITEM_W *counterArray(PDH_HCOUNTER c, DWORD *n) {
     return l;
 }
 
-static void readGpu(SysData *o) {
+/* Asks Windows only for the counters in use: the one for GPU engines has an entry per process and engine */
+static void useCounter(PDH_HCOUNTER *c, int *retry, int needed, const wchar_t *path) {
+    if (!needed) {
+        if (*c) PdhRemoveCounter(*c);
+        *c = NULL;
+        *retry = 0;
+    } else if (!*c && --*retry < 0) {   /* a PC may not have it: try again only once in a while */
+        *retry = 60;
+        if (PdhAddEnglishCounterW(query, path, 0, c) != ERROR_SUCCESS) *c = NULL;
+    }
+}
+
+static void readCounters(unsigned items) {
+    static int searched, retry[3];
+    if (!searched && (items & (1u << D_GPU | 1u << D_VRAM | 1u << D_GPUTEMP))) { searched = 1; findGpus(); }
+    if (!query && PdhOpenQueryW(NULL, 0, &query) != ERROR_SUCCESS) { query = NULL; return; }
+    useCounter(&cEngines, &retry[0], HAS(items, D_GPU), L"\\GPU Engine(*)\\Utilization Percentage");
+    useCounter(&cMemory, &retry[1], HAS(items, D_VRAM), gpuDedicated ? L"\\GPU Adapter Memory(*)\\Dedicated Usage" : L"\\GPU Adapter Memory(*)\\Shared Usage");
+    useCounter(&cThermal, &retry[2], HAS(items, D_SENSOR), L"\\Thermal Zone Information(*)\\Temperature");
+    if (cEngines || cMemory || cThermal) PdhCollectQueryData(query);
+}
+
+static void readGpu(SysData *o, unsigned items) {
     DWORD n;
     PDH_FMT_COUNTERVALUE_ITEM_W *l;
     Reading *g = &o->d[D_GPU];
@@ -282,8 +307,8 @@ static void readGpu(SysData *o) {
         setPercent(&o->d[D_VRAM], (float)(u / gpuMemory));
         usedOf(&o->d[D_VRAM], u, gpuMemory);
     }
-    float t = gpuTemperature();
-    if (t <= 0 && o->d[D_GPUTEMP].available) {  /* on laptops, the GPU powers down when idle */
+    float t = HAS(items, D_GPUTEMP) ? gpuTemperature() : -1;
+    if (HAS(items, D_GPUTEMP) && t <= 0 && o->d[D_GPUTEMP].available) {  /* on laptops, the GPU powers down when idle */
         wcscpy(o->d[D_GPUTEMP].text, tr(T_ASLEEP));
         wcscpy(o->d[D_GPUTEMP].compact, L"-");
         o->d[D_GPUTEMP].value = 0;
@@ -302,7 +327,7 @@ static void readGpu(SysData *o) {
 
 /* --------------------------------- Network --------------------------------- */
 
-static void readNetwork(SysData *o, double sec, const wchar_t *target) {
+static void readNetwork(SysData *o, unsigned items, double sec, const wchar_t *target) {
     static ULONG64 prevIn, prevOut;
     static DWORD prevIf;
     static HANDLE icmp = INVALID_HANDLE_VALUE;
@@ -311,7 +336,8 @@ static void readNetwork(SysData *o, double sec, const wchar_t *target) {
     MIB_IF_ROW2 f = {0};
     DWORD i = 0;
     Reading *b = &o->d[D_DOWNLOAD], *s = &o->d[D_UPLOAD], *p = &o->d[D_PING];
-    if (GetBestInterface(0x08080808, &i) == NO_ERROR && (f.InterfaceIndex = i, GetIfEntry2(&f) == NO_ERROR)) {  /* the one that reaches the internet */
+    if (!(items & (1u << D_DOWNLOAD | 1u << D_UPLOAD))) prevIf = 0;        /* starts over when it is needed again */
+    else if (GetBestInterface(0x08080808, &i) == NO_ERROR && (f.InterfaceIndex = i, GetIfEntry2(&f) == NO_ERROR)) {  /* the one that reaches the internet */
         if (prevIf == i && f.InOctets >= prevIn && f.OutOctets >= prevOut && sec > 0) {
             setSpeed(b, (double)(f.InOctets - prevIn) / sec);
             setSpeed(s, (double)(f.OutOctets - prevOut) / sec);
@@ -336,7 +362,8 @@ static void readNetwork(SysData *o, double sec, const wchar_t *target) {
         wait = 0;
         memset(p, 0, sizeof *p);
     }
-    if (!*target || (wait -= sec) > 0) return;
+    if (!HAS(items, D_PING)) prevTarget[0] = 0;     /* asks at once when it is needed again */
+    if (!HAS(items, D_PING) || !*target || (wait -= sec) > 0) return;
     wait = 5;
     IN_ADDR ip;
     unsigned n[4];
@@ -361,11 +388,11 @@ static void readNetwork(SysData *o, double sec, const wchar_t *target) {
 
 /* ---------------------------- Disk, battery, uptime ---------------------------- */
 
-static void readRest(SysData *o, const wchar_t *drive) {
+static void readRest(SysData *o, unsigned items, const wchar_t *drive) {
     wchar_t r[] = L"C:\\", t[24];
     ULARGE_INTEGER freeSpace, total;
     if (iswalpha(drive[0])) r[0] = (wchar_t)towupper(drive[0]);
-    if (GetDiskFreeSpaceExW(r, NULL, &total, &freeSpace) && total.QuadPart) {
+    if (HAS(items, D_DISK) && GetDiskFreeSpaceExW(r, NULL, &total, &freeSpace) && total.QuadPart) {
         Reading *d = &o->d[D_DISK];
         setPercent(d, (float)(1 - (double)freeSpace.QuadPart / (double)total.QuadPart));
         formatSize(t, 24, (double)freeSpace.QuadPart);
@@ -373,7 +400,7 @@ static void readRest(SysData *o, const wchar_t *drive) {
     }
     SYSTEM_POWER_STATUS b;
     Reading *d = &o->d[D_BATTERY];
-    if (GetSystemPowerStatus(&b) && !(b.BatteryFlag & 128) && b.BatteryLifePercent <= 100) {
+    if (HAS(items, D_BATTERY) && GetSystemPowerStatus(&b) && !(b.BatteryFlag & 128) && b.BatteryLifePercent <= 100) {
         setPercent(d, b.BatteryLifePercent / 100.0f);
         o->onPower = b.ACLineStatus == 1;
         if (o->onPower) wcscpy(d->extra, b.BatteryLifePercent >= 100 ? tr(T_PLUGGED) : tr(T_CHARGING));
@@ -430,7 +457,7 @@ static void makeUp(SysData *o) {
 
 /* -------------------------------- Diagnostics -------------------------------- */
 
-static volatile LONG requested;
+static volatile LONG requested;         /* readings of everything left to do before writing it */
 
 static void writeDiagnostics(const SysData *o) {
     static const wchar_t *const N[N_ITEMS] = {L"cpu", L"cores", L"ram", L"gpu", L"vram", L"gputemp", L"sensor", L"download", L"upload", L"ping", L"disk", L"battery", L"uptime"};
@@ -462,7 +489,7 @@ static void writeDiagnostics(const SysData *o) {
 }
 
 /* Written by the reading thread, which owns the data; sysUse must have been called before */
-void sysDiagnostics(void) { InterlockedExchange(&requested, 1); SetEvent(wake); }
+void sysDiagnostics(void) { InterlockedExchange(&requested, 3); SetEvent(wake); }
 
 /* ----------------------------------- Thread ----------------------------------- */
 
@@ -470,14 +497,6 @@ static DWORD WINAPI worker(void *x) {
     static SysData o;                   /* working copy, published as a whole */
     ULONGLONG prev = 0;
     (void)x;
-    if (!demo) {
-        findGpus();
-        if (PdhOpenQueryW(NULL, 0, &query) == ERROR_SUCCESS) {
-            PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &cEngines);
-            PdhAddEnglishCounterW(query, gpuDedicated ? L"\\GPU Adapter Memory(*)\\Dedicated Usage" : L"\\GPU Adapter Memory(*)\\Shared Usage", 0, &cMemory);
-            PdhAddEnglishCounterW(query, L"\\Thermal Zone Information(*)\\Temperature", 0, &cThermal);
-        }
-    }
     for (;;) {
         DataCfg c;
         EnterCriticalSection(&lock);
@@ -486,14 +505,21 @@ static DWORD WINAPI worker(void *x) {
         ULONGLONG t = GetTickCount64();
         double sec = prev ? (t - prev) / 1000.0 : 0;
         prev = t;
+        /* Reads only what is on the wallpaper, plus what those items mention in their details */
+        const LONG pending = requested;
+        unsigned items = c.items;
+        if (HAS(items, D_GPU)) items |= 1u << D_GPUTEMP;
+        if (HAS(items, D_DOWNLOAD)) items |= 1u << D_PING;
+        if (pending) items = ~0u;
         if (demo) makeUp(&o);
         else {
-            if (query) PdhCollectQueryData(query);
-            readCpu(&o);
-            readMemory(&o);
-            readGpu(&o);
-            readNetwork(&o, sec, c.ping);
-            readRest(&o, c.drive);
+            for (int i = 0; i < N_ITEMS; i++) if (!HAS(items, i)) memset(&o.d[i], 0, sizeof o.d[i]);
+            readCounters(items);
+            readCpu(&o, items);
+            if (HAS(items, D_RAM)) readMemory(&o);
+            readGpu(&o, items);
+            readNetwork(&o, items, sec, c.ping);
+            readRest(&o, items, c.drive);
         }
         for (int i = 0; i < N_ITEMS; i++) {
             Reading *d = &o.d[i];
@@ -507,7 +533,7 @@ static DWORD WINAPI worker(void *x) {
         sysData = o;
         LeaveCriticalSection(&lock);
 
-        if (o.version >= 3 && InterlockedExchange(&requested, 0)) writeDiagnostics(&o);
+        if (pending && !InterlockedDecrement(&requested)) writeDiagnostics(&o);
 
         ULONGLONG spent = GetTickCount64() - t, every = (ULONGLONG)(requested ? 500 : c.every * 1000);
         WaitForSingleObject(wake, spent < every ? (DWORD)(every - spent) : 1);

@@ -484,6 +484,8 @@ static Panel *newPanel(const LayoutCfg *v) {
     for (int z = 0; z < N_ZONES; z++) readList(p, z);
     p->label = (int)wcslen(tr(T_DISK)) + 2;
     for (int i = 0; i < N_ITEMS; i++) if ((int)wcslen(tr(i)) > p->label) p->label = (int)wcslen(tr(i));
+    dataCfg.items = 0;
+    for (int z = 0; z < N_ZONES; z++) for (int i = 0; i < p->n[z]; i++) if (p->p[z][i].item >= 0) dataCfg.items |= 1u << p->p[z][i].item;
     sysUse(&dataCfg);
     return p;
 }

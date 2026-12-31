@@ -10,8 +10,8 @@ AsciiDesk draws moving text art behind your desktop icons: a clock made of sand,
 ## Features
 
 - **Native and light.** One small executable that uses the Windows API directly.
-- **Stays out of the way.** Drawing stops when a window covers the desktop, when the session is locked and, optionally, on battery.
-- **Live system data.** CPU, cores, memory, GPU, temperatures, network, ping, disk, battery and uptime.
+- **Stays out of the way.** Drawing stops when your windows cover the desktop, one or several together, when the session is locked and, optionally, on battery.
+- **Live system data.** CPU, cores, memory, GPU, temperatures, network, ping, disk, battery and uptime. Only what you show is read.
 - **Your layout.** Choose which data to show, where, in which color, and as a graph, line, bar, number or text.
 - **Instant settings.** Edit a text file, save it, and the wallpaper updates.
 - **No administrator rights.** No drivers are installed.
@@ -158,7 +158,7 @@ The `[data]` section sets the data colors, the refresh interval and the warning 
 
 ## Privacy
 
-AsciiDesk collects nothing and has no telemetry. Its only network traffic is a ping to `1.1.1.1` (Cloudflare) every 5 seconds while a data wallpaper is running. Change the address, or turn it off with `ping = ""` in `[data]`.
+AsciiDesk collects nothing and has no telemetry. Its only network traffic is a ping to `1.1.1.1` (Cloudflare) every 5 seconds, and only while `ping` or `download` is on the wallpaper. Change the address, or turn it off with `ping = ""` in `[data]`.
 
 ## Uninstall
 
@@ -169,6 +169,7 @@ Turn off *Start with Windows*, choose *Quit* and delete the folder. The last wal
 | File | Purpose |
 | --- | --- |
 | `src/core.c`, `core.h` | Desktop window, menu, settings, pausing and text drawing |
+| `src/cover.c`, `cover.h` | Works out whether windows cover the wallpaper |
 | `src/donut.c` | Donut |
 | `src/clock.c` | Sand clock, also used by the data layouts |
 | `src/panel.c` | Data layouts: pieces, placement and drawing |
