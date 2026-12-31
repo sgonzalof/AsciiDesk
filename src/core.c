@@ -609,14 +609,18 @@ static int startsWithWindows(void) {
     return RegGetValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk", RRF_RT_REG_SZ, NULL, NULL, NULL) == ERROR_SUCCESS;
 }
 
-static void toggleStartup(void) {
+/* Also called on every start, so that moving the program to another folder does not break it */
+static void enableStartup(void) {
     wchar_t r[MAX_PATH], v[MAX_PATH + 4];
-    if (startsWithWindows()) { RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk"); return; }
     GetModuleFileNameW(NULL, r, MAX_PATH);
     int n = swprintf(v, MAX_PATH + 4, L"\"%ls\"", r);
     if (n <= 0) return;
     RegSetKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk", REG_SZ, v, (DWORD)(n + 1) * sizeof(wchar_t));
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"DonutASCII");  /* the first version, with only the donut */
+}
+
+static void toggleStartup(void) {
+    if (startsWithWindows()) RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"AsciiDesk");
+    else enableStartup();
 }
 
 static void menu(void) {
@@ -773,7 +777,7 @@ static int mainLoop(void) {
     }
 }
 
-/* ------------------- Coming from the versions called fondos.exe ------------------- */
+/* ------------------- Coming from the first versions: donut.exe and fondos.exe ------------------- */
 
 static void adoptOldIni(void) {
     wchar_t now[MAX_PATH + 16], old[MAX_PATH + 16];
@@ -783,17 +787,22 @@ static void adoptOldIni(void) {
     CopyFileW(old, now, TRUE);          /* does nothing if there is no old file or the new one exists */
 }
 
+/* Their "start with Windows" becomes ours; otherwise they would keep starting on their own */
 static void adoptOldStartup(void) {
-    if (RegGetValueW(HKEY_CURRENT_USER, KEY_RUN, L"FondosASCII", RRF_RT_REG_SZ, NULL, NULL, NULL) != ERROR_SUCCESS) return;
-    RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, L"FondosASCII");
-    if (!startsWithWindows()) toggleStartup();
+    static const wchar_t *const OLD[] = {L"DonutASCII", L"FondosASCII"};
+    int enabled = startsWithWindows();
+    for (int i = 0; i < 2; i++) if (RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY_RUN, OLD[i]) == ERROR_SUCCESS) enabled = 1;
+    if (enabled) enableStartup();
 }
 
 /* Otherwise there would be two wallpapers, one on top of the other */
-static void quitOldVersion(void) {
-    HWND old = FindWindowW(L"FondosControl", NULL);
-    if (old) PostMessageW(old, WM_COMMAND, 5, 0);
-    for (int i = 0; i < 30 && old && IsWindow(old); i++) Sleep(100);
+static void quitOldVersions(void) {
+    static const wchar_t *const OLD[] = {L"DonutControl", L"FondosControl"};
+    for (int k = 0; k < 2; k++) {
+        HWND old = FindWindowW(OLD[k], NULL);
+        if (old) PostMessageW(old, WM_COMMAND, 5, 0);       /* 5: "Quit" in both */
+        for (int i = 0; i < 30 && old && IsWindow(old); i++) Sleep(100);
+    }
 }
 
 int WINAPI wWinMain(HINSTANCE self, HINSTANCE x, PWSTR args, int showMode) {
@@ -805,7 +814,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE x, PWSTR args, int showMode) {
         MessageBoxW(NULL, L"AsciiDesk is already running: look for its icon next to the clock.", APP_NAME, MB_ICONINFORMATION);
         return 0;
     }
-    if (!windowed) quitOldVersion();
+    if (!windowed) quitOldVersions();
     adoptOldIni();
     iniChanged();
     readSettings();
