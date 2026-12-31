@@ -10,7 +10,7 @@ AsciiDesk draws moving text art behind your desktop icons: a clock made of sand,
 ## Features
 
 - **Native and light.** One small executable that uses the Windows API directly.
-- **Stays out of the way.** Drawing stops when a window covers the desktop, when the session is locked and, optionally, on battery.
+- **Stays out of the way.** Drawing stops when your windows cover the desktop, one or several together, when the session is locked and, optionally, on battery.
 - **Live system data.** CPU, cores, memory, GPU, temperatures, network, ping, disk, battery and uptime.
 - **Your layout.** Choose which data to show, where, in which color, and as a graph, line, bar, number or text.
 - **Instant settings.** Edit a text file, save it, and the wallpaper updates.
@@ -169,6 +169,7 @@ Turn off *Start with Windows*, choose *Quit* and delete the folder. The last wal
 | File | Purpose |
 | --- | --- |
 | `src/core.c`, `core.h` | Desktop window, menu, settings, pausing and text drawing |
+| `src/cover.c`, `cover.h` | Works out whether windows cover the wallpaper |
 | `src/donut.c` | Donut |
 | `src/clock.c` | Sand clock, also used by the data layouts |
 | `src/panel.c` | Data layouts: pieces, placement and drawing |

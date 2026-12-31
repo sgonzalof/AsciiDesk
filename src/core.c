@@ -12,6 +12,7 @@
  *        --demo                          sample data for the layouts with system data
  */
 #include "core.h"
+#include "cover.h"
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <wtsapi32.h>
@@ -555,27 +556,36 @@ static void reload(void) {
 
 /* -------------------------------- Pausing -------------------------------- */
 
-/* Is any window covering the whole monitor (maximized or full screen)? */
+/* Overlays and other windows that let the wallpaper show through */
+static int isTransparent(HWND h, LONG_PTR ex) {
+    BYTE alpha;
+    DWORD flags;
+    if (!(ex & WS_EX_LAYERED)) return 0;
+    if (!GetLayeredWindowAttributes(h, NULL, &alpha, &flags)) return 1;     /* it draws its own transparency */
+    return (flags & LWA_COLORKEY) || ((flags & LWA_ALPHA) && alpha < 255);
+}
+
+/* Takes each window away from the visible area of every monitor */
 static BOOL CALLBACK checkCovered(HWND h, LPARAM p) {
-    (void)p;
+    Cover *visible = (Cover *)p;
     RECT r;
     DWORD cloaked = 0;
     wchar_t className[32];
+    int left = 0;
     if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
     LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     if (ex & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) return TRUE;  /* floating overlays */
     DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
-    if (cloaked || !GetWindowRect(h, &r)) return TRUE;  /* another virtual desktop */
+    if (cloaked || isTransparent(h, ex) || !GetWindowRect(h, &r)) return TRUE;        /* cloaked: another virtual desktop */
     GetClassNameW(h, className, 32);
     if (!wcscmp(className, L"Progman") || !wcscmp(className, L"WorkerW") || !wcscmp(className, L"Shell_TrayWnd")) return TRUE;
     for (int i = 0; i < nViews; i++) {
-        MONITORINFO mi = {0};
-        mi.cbSize = sizeof mi;
-        if (views[i].covered || !GetMonitorInfoW(views[i].monitor, &mi)) continue;
-        RECT t = mi.rcWork;
-        if (r.left <= t.left && r.top <= t.top && r.right >= t.right && r.bottom >= t.bottom) views[i].covered = 1;
+        if (views[i].covered) continue;
+        coverSubtract(&visible[i], &r);
+        views[i].covered = coverIsCovered(&visible[i]);
+        left |= !views[i].covered;
     }
-    return TRUE;
+    return left;                        /* nothing left to see: no need to look at more windows */
 }
 
 /* Returns whether any monitor needs drawing */
@@ -585,8 +595,14 @@ static int isVisible(void) {
     if (paused || locked || !nViews) return 0;
     if (windowed) return !IsIconic(views->window);
     if (pauseOnBattery && GetSystemPowerStatus(&s) && s.ACLineStatus == 0) return 0;
-    for (int i = 0; i < nViews; i++) views[i].covered = 0;
-    EnumWindows(checkCovered, 0);
+    static Cover area[MAX_VIEWS];
+    for (int i = 0; i < nViews; i++) {
+        MONITORINFO mi = {0};
+        mi.cbSize = sizeof mi;
+        views[i].covered = 0;
+        coverStart(&area[i], GetMonitorInfoW(views[i].monitor, &mi) ? mi.rcWork : views[i].screen);
+    }
+    EnumWindows(checkCovered, (LPARAM)area);
     for (int i = 0; i < nViews; i++) any |= !views[i].covered;
     return any;
 }
