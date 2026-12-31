@@ -33,25 +33,20 @@ AsciiDesk draws moving text art behind your desktop icons: a clock made of sand,
 
 ## Getting started
 
-You need 64-bit Windows 10 or 11. There is no installer yet, so build the program first.
+You need 64-bit Windows 10 or 11.
 
-### Build on Windows
+### Install
 
-1. Install MinGW-w64, for example with `winget install BrechtSanders.WinLibs.POSIX.UCRT`, then open a new terminal.
-2. Run `build.bat`.
+Download one of these from [Releases](https://github.com/sgonzalof/AsciiDesk/releases):
 
-The program and its settings file are created in `build\`.
+- **`AsciiDesk-<version>-setup.exe`** installs it for your user, without administrator rights. Installing a new version keeps your settings.
+- **`AsciiDesk-<version>-portable.zip`** needs no installation: extract it and open `asciidesk.exe`.
 
-### Build on Linux
-
-```sh
-sudo apt install mingw-w64
-./build.sh
-```
+The files are not digitally signed, so Windows may show a SmartScreen warning. `SHA256SUMS.txt` lets you check that a download is intact. If there is no release yet, build the program as explained in [Development](#development).
 
 ### Run
 
-Open `build\asciidesk.exe`. An icon appears next to the Windows clock; click it to open the menu:
+Open AsciiDesk. An icon appears next to the Windows clock; click it to open the menu:
 
 | Menu entry | What it does |
 | --- | --- |
@@ -166,7 +161,25 @@ AsciiDesk collects nothing and has no telemetry. Its only network traffic is a p
 
 ## Uninstall
 
-Turn off *Start with Windows*, choose *Quit* and delete the folder. The last wallpaper used is stored in the registry under `HKEY_CURRENT_USER\Software\AsciiDesk`, which you can also delete.
+- **Installer:** use *Settings > Apps* in Windows. It asks whether to delete your settings too.
+- **Portable:** turn off *Start with Windows*, choose *Quit* and delete the folder. The last wallpaper used is stored in the registry under `HKEY_CURRENT_USER\Software\AsciiDesk`, which you can also delete.
+
+## Development
+
+**On Windows:** install MinGW-w64, for example with `winget install BrechtSanders.WinLibs.POSIX.UCRT`, and open a new terminal. `build.bat` creates the program in `build\`, and `test.bat` runs the tests.
+
+**On Linux:**
+
+```sh
+sudo apt install mingw-w64 wine nsis zip
+./build.sh      # the program, in build/
+./test.sh       # the tests, with Wine
+./package.sh    # the zip and the installer, in dist/
+```
+
+Every pull request is built and tested on GitHub, including installing and running the program on Windows.
+
+**To release a version:** change it in `src/version.h`, merge, and push a tag such as `v1.0.0`. GitHub prepares a draft release for you to review and publish.
 
 ## Project structure
 
@@ -181,7 +194,14 @@ Turn off *Start with Windows*, choose *Quit* and delete the folder. The last wal
 | `src/lang.c` | Texts of the wallpapers in each language |
 | `src/compat.c` | Reads settings files from the first versions, which had Spanish names |
 | `src/asciidesk.ini` | Default settings, also embedded in the program |
+| `src/version.h` | Version number |
+| `tests/` | Tests for the settings, layouts, translations, donut and covered area |
+| `installer/asciidesk.nsi` | Installer |
 
-**Add a wallpaper:** create a `.c` file that fills in a `Wallpaper` structure (see `core.h`), add it to the `WALLPAPERS` list in `core.c`, and include the file in `build.bat` and `build.sh`.
+**Add a wallpaper:** create a `.c` file that fills in a `Wallpaper` structure (see `core.h`), add it to the `WALLPAPERS` list in `core.c`, and include the file in `build.bat`, `build.sh`, `test.bat` and `test.sh`.
 
 **Add a language:** in `lang.c`, add a row to `LANGUAGES`, a column to `TEXT`, and update `N_LANGUAGES`.
+
+## License
+
+[MIT](LICENSE)
