@@ -1,3 +1,31 @@
+#include <winver.h>
+#include "version.h"
+
 1 ICON "asciidesk.ico"
 1 24 "asciidesk.manifest"
 2 RCDATA "asciidesk.ini"
+
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "AsciiDesk"
+            VALUE "FileVersion", VERSION
+            VALUE "InternalName", "asciidesk"
+            VALUE "LegalCopyright", "MIT License"
+            VALUE "OriginalFilename", "asciidesk.exe"
+            VALUE "ProductName", "AsciiDesk"
+            VALUE "ProductVersion", VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
