@@ -486,9 +486,11 @@ static Panel *newPanel(const LayoutCfg *v) {
     if (!p) return NULL;
     p->v = v;
     p->settled = refreshing;
+    /* Highlights go towards white, or towards black if the background is light */
+    const int light = (v->background >> 16 & 255) * 3 + (v->background >> 8 & 255) * 6 + (v->background & 255) > 1280 ? 0 : 0xffffff;
     for (int c = 0; c < N_COLORS; c++) for (int i = 0; i < NT; i++) {
         float t = (float)i / (NT - 1);
-        p->tone[c][i] = t < 0.75f ? mix(v->background, colors[c], 0.22f + 0.78f * t / 0.75f) : mix(colors[c], 0xffffff, (t - 0.75f) * (c == C_TEXT ? 0 : 1.2f));
+        p->tone[c][i] = t < 0.75f ? mix(v->background, colors[c], 0.22f + 0.78f * t / 0.75f) : mix(colors[c], light, (t - 0.75f) * (c == C_TEXT ? 0 : 1.2f));
     }
     p->axis = mix(v->background, colors[C_TEXT], 0.42f);
     for (int z = 0; z < N_ZONES; z++) readList(p, z);

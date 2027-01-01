@@ -28,7 +28,7 @@
 #define MAX_GLYPHS 4095
 #define PER_ROW 64                      /* letters per row in the atlas */
 #define WM_TRAY (WM_APP + 1)
-enum { M_PAUSE = 1, M_SETTINGS, M_STARTUP = 4, M_QUIT, M_DIAGNOSTICS, M_WALLPAPER = 100, M_LANGUAGE = 200 };
+enum { M_PAUSE = 1, M_SETTINGS, M_STARTUP = 4, M_QUIT, M_DIAGNOSTICS, M_WALLPAPER = 100, M_LANGUAGE = 200, M_CUSTOM_COLORS = 299, M_THEME = 300 };
 
 static const wchar_t *APP_NAME = L"AsciiDesk";
 static const wchar_t *KEY_RUN = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -47,6 +47,7 @@ static const Setting GENERAL[] = {
     {"allMonitors", 'b', &allMonitors, "1", 0, 0},
     {"pauseOnBattery", 'b', &pauseOnBattery, "0", 0, 0},
     {"language", 'i', language, "", 0, 0},
+    {"theme", 't', theme, "", 0, 0},
     {0}
 };
 
@@ -194,16 +195,20 @@ static char *trim(char *t) {
 
 static int iniBusy;                     /* it exists but could not be read: an editor may be saving it */
 
+static int fileColors;                  /* the file has colors outside the themes */
+
 static void readFile(void) {
     wchar_t path[MAX_PATH + 16];
     const Setting *s = NULL;
+    int themeLine = 0, baseLine = 0, inTheme = 0;
     int known = 1;                      /* settings under an unknown section are not reported one by one */
     iniPath(path);
     char *b = loadIni(path);
     iniBusy = !b && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
     if (iniBusy) return;
-    nProblems = 0;
+    nProblems = fileColors = 0;
     language[0] = oldLocale[0] = 0;
+    themeForget();
     for (const Setting *a = GENERAL; a->key; a++) assign(a, a->fallback, 0);
     for (const Setting *a = DATA_SETTINGS; a->key; a++) assign(a, a->fallback, 0);
     for (int i = 0; i < N_WALLPAPERS; i++) for (const Setting *a = WALLPAPERS[i]->settings; a->key; a++) assign(a, a->fallback, 0);
@@ -217,7 +222,9 @@ static void readFile(void) {
         if (*k == '[') {
             if ((end = strchr(k, ']'))) *end = 0;
             k = trim(k + 1);
-            s = end ? section(modernName(k)) : NULL;
+            if (!themeSectionEnd()) problem(baseLine, L"base should be one of the themes in the menu");
+            inTheme = !_strnicmp(k, "theme.", 6);
+            s = !end ? NULL : inTheme ? themeSection(trim(k + 6)) : section(modernName(k));
             known = s != NULL;
             if (!end) problem(line, L"the section name needs a closing ]");
             else if (!s) problem(line, L"there is no section called [%ls]", quoted(k));
@@ -239,9 +246,16 @@ static void readFile(void) {
         const char *name = modernName(k);
         const Setting *a = s;
         while (a->key && _stricmp(a->key, name)) a++;
-        if (a->key) assign(a, v, line);
+        if (a->key) {
+            assign(a, v, line);
+            if (a->target == theme) themeLine = line;
+            if (!strcmp(a->key, "base")) baseLine = line;
+            if (a->type == 'c' && !inTheme && s != DONUT.settings) fileColors = 1;
+        }
         else problem(line, L"there is no setting called \"%ls\" in this section", quoted(k));
     }
+    if (!themeSectionEnd()) problem(baseLine, L"base should be one of the themes in the menu");
+    if (!themeExists(theme)) problem(themeLine, L"there is no theme called \"%ls\"", theme);
     free(b);
 }
 
@@ -251,6 +265,8 @@ static int iniDate(FILETIME *);
 static void readSettings(void) {
     iniDate(&iniLoaded);                /* before reading, so that a later save is noticed */
     readFile();
+    if (iniBusy) return;
+    themeApply();
     languageApply();
 }
 
@@ -829,7 +845,16 @@ static void menu(void) {
         AppendMenuW(m, MF_STRING | (WALLPAPERS[i] == wallpaper ? MF_CHECKED : 0), M_WALLPAPER + i, WALLPAPERS[i]->name);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, M_PAUSE, paused ? L"Resume" : L"Pause");
-    HMENU languages = CreatePopupMenu();
+    HMENU themes = CreatePopupMenu(), languages = CreatePopupMenu();
+    for (int i = 0; themeName(i); i++) {
+        if (i && themeGroup(i) != themeGroup(i - 1)) AppendMenuW(themes, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(themes, MF_STRING | (_wcsicmp(themeName(i), theme) ? 0 : MF_CHECKED), M_THEME + i, themeName(i));
+    }
+    if (fileColors || themeIsCustom()) {
+        AppendMenuW(themes, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(themes, MF_STRING | (themeIsCustom() ? MF_CHECKED : 0), M_CUSTOM_COLORS, L"Colors in asciidesk.ini");
+    }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)themes, L"Theme");
     for (int i = 0; languageName(i); i++)
         AppendMenuW(languages, MF_STRING | (i == languageChosen() ? MF_CHECKED : 0), M_LANGUAGE + i, languageName(i));
     AppendMenuW(m, MF_POPUP, (UINT_PTR)languages, L"Wallpaper language");
@@ -864,7 +889,15 @@ static LRESULT CALLBACK procControl(HWND h, UINT m, WPARAM w, LPARAM l) {
             showWallpaper();
             return 0;
         }
-        if (LOWORD(w) >= M_LANGUAGE && languageName(LOWORD(w) - M_LANGUAGE)) {
+        if (LOWORD(w) == M_CUSTOM_COLORS || (LOWORD(w) >= M_THEME && themeName(LOWORD(w) - M_THEME))) {
+            char name[MAX_TEXT * 4 + 1];
+            WideCharToMultiByte(CP_UTF8, 0, LOWORD(w) == M_CUSTOM_COLORS ? L"custom" : themeName(LOWORD(w) - M_THEME), -1, name, sizeof name, NULL, NULL);
+            for (char *c = name; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 'a' - 'A';
+            if (writeGeneral("theme", name)) reload();
+            else MessageBoxW(NULL, L"The theme could not be saved in asciidesk.ini.", APP_NAME, MB_ICONWARNING);
+            return 0;
+        }
+        if (LOWORD(w) >= M_LANGUAGE && LOWORD(w) < M_CUSTOM_COLORS && languageName(LOWORD(w) - M_LANGUAGE)) {
             char id[16];
             WideCharToMultiByte(CP_UTF8, 0, languageId(LOWORD(w) - M_LANGUAGE), -1, id, sizeof id, NULL, NULL);
             if (writeGeneral("language", id)) reload();

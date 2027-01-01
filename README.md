@@ -13,6 +13,7 @@ AsciiDesk draws moving text art behind your desktop icons: a clock made of sand,
 - **Stays out of the way.** Drawing stops when your windows cover the desktop, one or several together, when the session is locked and, optionally, on battery.
 - **Live system data.** CPU, cores, memory, GPU, temperatures, network, ping, disk, battery and uptime. Only what you show is read.
 - **Your layout.** Choose which data to show, where, in which color, and as a graph, line, bar, number or text.
+- **Themes.** Twelve color themes, and you can change any of them or make your own.
 - **Instant settings.** Edit a text file, save it, and the wallpaper updates.
 - **No administrator rights.** No drivers are installed.
 - **English and Spanish.** The date and the labels on the wallpaper can be in either language.
@@ -52,6 +53,7 @@ Open AsciiDesk. An icon appears next to the Windows clock; click it to open the 
 | --- | --- |
 | Donut, Clock, Data column, Dashboard | Switch wallpaper; your choice is remembered |
 | Pause / Resume | Stop or continue the animation |
+| Theme | Colors of the clock and the data |
 | Wallpaper language | Language of the date and labels |
 | Settings... | Open the settings file |
 | Diagnostics... | Show the mistakes in your settings and what each sensor on your PC reports |
@@ -139,9 +141,51 @@ bottom = cores:cores, disk:bar, battery:bar
 
 `topMargin`, `bottomMargin` and `margin` set the distance to the edges of the screen.
 
-### Colors and warnings
+### Themes
 
-The `[data]` section sets the data colors, the refresh interval and the warning limits. For example, `warnTemp = 80` switches temperatures to the warning color at 80 °C. The clock digits take their colors and typeface from `[clock]`.
+Choose one in the menu, under *Theme*, or in the settings file:
+
+```ini
+[general]
+theme = neon
+```
+
+![The twelve themes](docs/themes.png)
+
+- **A color for each item:** `aurora`, `neon`, `pastel`, `tropical`, `arcade`, `sunset`, `reef`, `jewels` and `galaxy`.
+- **Around a single color:** `matrix`, `amber` and `mono`.
+
+Themes apply to the clock, the column and the dashboard. The donut has its own colors in `[donut]`.
+
+**Change part of a theme.** Add a section with its name and only the colors you want to replace:
+
+```ini
+[theme.neon]
+colorCpu = #ffffff
+background = #000000
+```
+
+**Make your own.** Use any other name, and it appears in the menu when you save. The settings file includes `[theme.mine]`, with every color ready to edit. Colors that you leave out come from the theme in `base`, or from Aurora:
+
+```ini
+[theme.night]
+base = reef
+colorWarning = #ffcc00
+```
+
+| Setting | Colors |
+| --- | --- |
+| `background` | Background |
+| `color1` to `color4` | Clock, from darkest to brightest |
+| `colorCpu`, `colorGpu`, `colorTemp`, `colorRam`, `colorDownload`, `colorUpload`, `colorPing`, `colorDisk`, `colorBattery`, `colorUptime` | Each item. `colorCpu` includes the cores, `colorGpu` the video memory and `colorTemp` the sensor |
+| `colorWarning` | Warnings |
+| `colorText` | Details and axes |
+
+**If your settings file is older than the themes,** it keeps working: the colors written in `[clock]`, `[column]`, `[dashboard]` and `[data]` are used until you choose a theme. To go back to them, choose *Colors in asciidesk.ini* in the menu, or write `theme = custom`.
+
+### Warnings
+
+The `[data]` section sets the refresh interval and the warning limits. For example, `warnTemp = 80` switches temperatures to the warning color at 80 °C.
 
 ## Troubleshooting
 
@@ -191,6 +235,7 @@ Every pull request is built and tested on GitHub, including installing and runni
 | `src/clock.c` | Sand clock, also used by the data layouts |
 | `src/panel.c` | Data layouts: pieces, placement and drawing |
 | `src/sysdata.c`, `sysdata.h` | Reads system data on a separate thread |
+| `src/theme.c` | Color themes |
 | `src/lang.c` | Texts of the wallpapers in each language |
 | `src/compat.c` | Reads settings files from the first versions, which had Spanish names |
 | `src/asciidesk.ini` | Default settings, also embedded in the program |
@@ -199,6 +244,8 @@ Every pull request is built and tested on GitHub, including installing and runni
 | `installer/asciidesk.nsi` | Installer |
 
 **Add a wallpaper:** create a `.c` file that fills in a `Wallpaper` structure (see `core.h`), add it to the `WALLPAPERS` list in `core.c`, and include the file in `build.bat`, `build.sh`, `test.bat` and `test.sh`.
+
+**Add a theme:** add a row to `THEMES` in `theme.c`, next to the others of its group.
 
 **Add a language:** in `lang.c`, add a row to `LANGUAGES`, a column to `TEXT`, and update `N_LANGUAGES`. Then add it to the message in `assign`, in `core.c`.
 

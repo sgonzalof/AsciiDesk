@@ -111,5 +111,14 @@ void runDiagnostics(void);
 const wchar_t *settingsReport(void);     /* mistakes found in asciidesk.ini, one per line */
 extern int refreshing;                  /* the wallpaper is being created again only to apply a setting: skip the entrance */
 extern int demo;                        /* sample data, for testing */
+/* Color themes (theme.c) */
+extern wchar_t theme[MAX_TEXT + 1];
+void themeForget(void);
+const Setting *themeSection(const char *name);
+int themeSectionEnd(void);
+void themeApply(void);
+int themeExists(const wchar_t *name), themeIsCustom(void), themeGroup(int i);
+const wchar_t *themeName(int i);
+
 extern const Wallpaper DONUT, CLOCK, COLUMN, DASHBOARD;
 #endif

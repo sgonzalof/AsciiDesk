@@ -73,6 +73,51 @@ static void testLanguage(void) {
     CHECK(nProblems == 0 && !wcscmp(dateLocale(), L"en-US"));
 }
 
+static void testThemes(void) {
+    /* without a theme, as in older files, the colors of the file are used */
+    load("[data]\ncolorCpu = #010203\n");
+    CHECK(nProblems == 0 && integer("data", "colorCpu") == 0x010203 && themeIsCustom() && fileColors);
+    load("[general]\ntheme = custom\n[dashboard]\nbackground = #010203\n");
+    CHECK(nProblems == 0 && integer("dashboard", "background") == 0x010203 && integer("column", "background") == 0x070b0c);
+    /* a theme replaces them everywhere except in the donut */
+    load("[general]\ntheme = Neon\n[data]\ncolorCpu = #010203\n[donut]\nbackground = #040506\n");
+    CHECK(nProblems == 0 && integer("data", "colorCpu") == 0xff4fa0 && integer("donut", "background") == 0x040506);
+    CHECK(integer("clock", "background") == 0x0d0518 && integer("column", "background") == 0x0d0518 && integer("dashboard", "background") == 0x0d0518);
+    /* changing some colors, in two sections and before or after choosing it */
+    load("[theme.neon]\ncolorCpu = #010203\n[general]\ntheme = neon\n[ Theme.NEON ]\ncolor4 = #040506\n[theme.pastel]\ncolorRam = #0708ff\n");
+    CHECK(nProblems == 0 && integer("data", "colorCpu") == 0x010203 && integer("clock", "color4") == 0x040506);
+    CHECK(integer("data", "colorRam") == 0x3fd8ff && !fileColors);
+    /* a new one */
+    load("[general]\ntheme = mío\n[theme.mío]\nbase = pastel\ncolorCpu = #010203\n[theme.other]\n");
+    CHECK(nProblems == 0 && integer("data", "colorCpu") == 0x010203 && integer("data", "colorGpu") == 0xc0aff8);
+    int n = 0;
+    while (themeName(n)) n++;
+    CHECK(n > 2 && !wcscmp(themeName(n - 1), L"other") && themeGroup(n - 1) == 2);
+    load("[general]\ntheme = other\n[theme.other]\n");
+    CHECK(nProblems == 0 && integer("data", "colorCpu") == 0xff9646);       /* starts from Aurora */
+    /* mistakes */
+    load("[general]\ntheme = nen\n");
+    CHECK(says(L"Line 2: there is no theme called \"nen\"") && integer("data", "colorCpu") == 0xff9646);
+    load("[theme.a]\nbase = b\n[theme.b]\n");
+    CHECK(says(L"Line 2: base should be"));
+    load("[theme.neon]\ncolorCpu = blue\n");
+    CHECK(says(L"Line 2: \"blue\" is not a color"));
+    load("[theme.neon]\nfps = 3\n");
+    CHECK(says(L"no setting called"));
+    load("[theme.custom]\n");
+    CHECK(says(L"no section called"));
+    load("[theme.]\n");
+    CHECK(says(L"no section called"));
+}
+
+/* Nobody runs out of room for themes */
+static void testManyThemes(void) {
+    char t[1024] = "";
+    for (int i = 0; i < 40; i++) sprintf(t + strlen(t), "[theme.t%d]\n", i);
+    load(t);
+    CHECK(nProblems == 16);
+}
+
 static void testOldNames(void) {
     load("[cabina]\nizquierda = cpu:grafica\nfilas = 80\n[datos]\ncada = 5\n");
     CHECK(nProblems == 0);
@@ -122,14 +167,22 @@ static void testShipped(void) {
     createIni();
     readSettings();
     CHECK(nProblems == 0);
-    wcscpy(language, L"");              /* the file says "auto", which is the same as nothing */
+    wcscpy(language, L"");              /* the file says "auto" and "aurora", which is the same as nothing */
+    wcscpy(theme, L"");
     CHECK(hashSettings() == builtIn);
+    CHECK(writeGeneral("theme", "mine"));       /* the example is Aurora, ready to be changed */
+    readSettings();
+    wcscpy(language, L"");
+    wcscpy(theme, L"");
+    CHECK(nProblems == 0 && hashSettings() == builtIn);
 }
 
 void testSettings(void) {
     testValues();
     testMistakes();
     testLanguage();
+    testThemes();
+    testManyThemes();
     testOldNames();
     testUtf16();
     testHash();
