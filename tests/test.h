@@ -11,4 +11,5 @@ void testPanel(void);
 void testLanguages(void);
 void testCover(void);
 void testDonut(void);
+void testRain(void);
 #endif

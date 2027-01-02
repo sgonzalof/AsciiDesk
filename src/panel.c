@@ -120,7 +120,7 @@ typedef struct { int c, f, w, h; } Box;
 typedef struct {
     const LayoutCfg *v;
     Grid *g;                            /* only during advance */
-    void *clock;
+    void *clock, *rain;
     Piece p[N_ZONES][MAX_PIECES];
     int n[N_ZONES];
     Box boxes[N_ZONES];
@@ -129,6 +129,7 @@ typedef struct {
     int settled;                        /* start with the final values, without animation */
     unsigned available;                   /* which items were available when placing */
     int tone[N_COLORS][NT], axis, label;  /* label: width of the titles next to a bar */
+    int kana;                           /* graphs made of katakana */
     float t;
 } Panel;
 
@@ -305,7 +306,8 @@ static void fillGraph(Panel *p, const Piece *q, int c0, int f0, int w, int h, in
             const float rest = a - y, light = 0.12f + 0.55f * y / h;
             if (rest >= 1) {
                 int crest = rest < 2.2f;
-                put(p, c0 + i, f0 + h - 1 - y, crest ? CREST[scramble(columnId * 57 + y) & 3] : FILL[(int)clampf(4.0f * y / h, 0, 3)],
+                if (p->kana) put(p, c0 + i, f0 + h - 1 - y, filmLetter(scramble(columnId * 57 + y) % 12), toneOf(p, color, light + (crest ? 0.33f : 0)) | FILM(1, 0));
+                else put(p, c0 + i, f0 + h - 1 - y, crest ? CREST[scramble(columnId * 57 + y) & 3] : FILL[(int)clampf(4.0f * y / h, 0, 3)],
                     toneOf(p, color, light + (crest ? 0.33f : 0)));
             } else if (rest > 0.05f || !y) put(p, c0 + i, f0 + h - 1 - y, TIP[(int)clampf(rest * 5, 0, 4)], toneOf(p, color, 0.9f));
         }
@@ -455,6 +457,7 @@ static void destroy(void *e) {
     Panel *p = e;
     if (!p) return;
     clockDestroy(p->clock);
+    rainDestroy(p->rain);
     free(p);
 }
 
@@ -486,9 +489,12 @@ static Panel *newPanel(const LayoutCfg *v) {
     if (!p) return NULL;
     p->v = v;
     p->settled = refreshing;
+    p->kana = filmLetters();
+    /* Highlights go towards white, or towards black if the background is light */
+    const int light = (v->background >> 16 & 255) * 3 + (v->background >> 8 & 255) * 6 + (v->background & 255) > 1280 ? 0 : 0xffffff;
     for (int c = 0; c < N_COLORS; c++) for (int i = 0; i < NT; i++) {
         float t = (float)i / (NT - 1);
-        p->tone[c][i] = t < 0.75f ? mix(v->background, colors[c], 0.22f + 0.78f * t / 0.75f) : mix(colors[c], 0xffffff, (t - 0.75f) * (c == C_TEXT ? 0 : 1.2f));
+        p->tone[c][i] = t < 0.75f ? mix(v->background, colors[c], 0.22f + 0.78f * t / 0.75f) : mix(colors[c], light, (t - 0.75f) * (c == C_TEXT ? 0 : 1.2f));
     }
     p->axis = mix(v->background, colors[C_TEXT], 0.42f);
     for (int z = 0; z < N_ZONES; z++) readList(p, z);
@@ -498,6 +504,23 @@ static Panel *newPanel(const LayoutCfg *v) {
     for (int z = 0; z < N_ZONES; z++) for (int i = 0; i < p->n[z]; i++) if (p->p[z][i].item >= 0) dataCfg.items |= 1u << p->p[z][i].item;
     sysUse(&dataCfg);
     return p;
+}
+
+/* The rain goes around the texts, and dimmed behind the graphs */
+static void quietRain(Panel *p, const Grid *g) {
+    if (!p->rain) return;
+    rainLoud(p->rain, g);
+    if (p->clock) clockQuiet(p->clock, g, p->rain);
+    for (int z = 0; z < N_ZONES; z++) for (int i = 0; i < p->n[z]; i++) {
+        const Piece *q = &p->p[z][i];
+        if (!q->placed) continue;
+        const int c = q->c - 2, w = q->w + 4, h = fixedHeight(q, q->w);
+        if (isFlexible(q)) {
+            rainQuiet(p->rain, g, c, q->f - 1, w, 2, QUIET_EMPTY);
+            rainQuiet(p->rain, g, c, q->f + 1, w, q->h, QUIET_DIM);
+            rainQuiet(p->rain, g, c, q->f + 1 + q->h, w, h, QUIET_EMPTY);
+        } else rainQuiet(p->rain, g, c, q->f - 1, w, h + 2, QUIET_EMPTY);
+    }
 }
 
 static void *createColumn(const Grid *g) {
@@ -515,6 +538,8 @@ static void *createColumn(const Grid *g) {
         k.f += n; k.h -= n;
     }
     p->boxes[Z_RIGHT] = k;
+    p->rain = rainCreate(g);
+    quietRain(p, g);
     return p;
 }
 
@@ -552,6 +577,8 @@ static void *createDashboard(const Grid *g) {
         placeClock(p, g, center, 1);
         if (!p->clock) { destroy(p); return NULL; }
     }
+    p->rain = rainCreate(g);
+    quietRain(p, g);
     return p;
 }
 
@@ -561,11 +588,12 @@ static void advance(void *e, Grid *g, float dt, double t) {
     (void)t;
     p->g = g;
     p->t += dt;
+    rainAdvance(p->rain, g, dt);
     if (p->clock) clockAdvance(p->clock, g, dt);
     sysCopy(&p->d);
     if (p->d.version < 2) return;       /* usage is measured between two readings */
     for (int i = 0; i < N_ITEMS; i++) if (p->d.d[i].available) available |= 1u << i;
-    if (available != p->available) place(p);
+    if (available != p->available) { place(p); quietRain(p, g); }
     for (int i = 0; i < p->d.nCores; i++) p->cores[i] += (p->d.cores[i] - p->cores[i]) * (p->settled ? 1 : clampf(dt * 5, 0, 1));
     for (int z = 0; z < N_ZONES; z++) for (int i = 0; i < p->n[z]; i++) if (p->p[z][i].placed) paintPiece(p, &p->p[z][i], dt);
     p->settled = 0;

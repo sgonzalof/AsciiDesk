@@ -53,6 +53,9 @@ typedef struct {
     void (*destroy)(void *);
 } Wallpaper;
 
+/* Added to a color, draws the letter as in the film (rain.c): "size" cells high and wide, of which this is cell "part" */
+#define FILM(size, part) ((int)(1u << 24 | (unsigned)(size) << 25 | (unsigned)(part) << 28))
+
 int glyph(wchar_t letter, int color);   /* number for a letter in a color; can be requested at any time */
 
 static inline float clampf(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
@@ -105,11 +108,32 @@ extern ClockCfg clockCfg;               /* whatever the [clock] section says */
 void *clockCreate(const Grid *, const ClockCfg *);
 void clockAdvance(void *, Grid *, float dt);
 void clockDestroy(void *);
+void clockQuiet(void *, const Grid *, void *rain);      /* keeps the rain away from it */
 
 extern const Setting DATA_SETTINGS[];   /* [data] section, shared by the layouts with system data */
 void runDiagnostics(void);
 const wchar_t *settingsReport(void);     /* mistakes found in asciidesk.ini, one per line */
 extern int refreshing;                  /* the wallpaper is being created again only to apply a setting: skip the entrance */
 extern int demo;                        /* sample data, for testing */
+/* Color themes (theme.c) */
+extern wchar_t theme[MAX_TEXT + 1];
+void themeForget(void);
+const Setting *themeSection(const char *name);
+int themeSectionEnd(void);
+void themeApply(void);
+int themeExists(const wchar_t *name), themeIsCustom(void), themeGroup(int i);
+const wchar_t *themeName(int i);
+
+/* Code rain, behind everything else (rain.c) */
+extern int rain, katakana;              /* whatever the theme says */
+enum { QUIET_DIM = 1, QUIET_EMPTY };
+void *rainCreate(const Grid *);
+void rainQuiet(void *, const Grid *, int c, int f, int w, int h, int how), rainLoud(void *, const Grid *);
+void rainAdvance(void *, Grid *, float dt);
+void rainDestroy(void *);
+int filmLetters(void);                  /* does the theme draw with katakana? */
+wchar_t filmLetter(unsigned i);
+void filmPaint(uint32_t *out, int stride, int cw, int ch, wchar_t letter, int color, int background), filmForget(void);
+
 extern const Wallpaper DONUT, CLOCK, COLUMN, DASHBOARD;
 #endif
