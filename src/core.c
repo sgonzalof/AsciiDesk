@@ -805,7 +805,9 @@ static void trayIcon(DWORD what) {
     n.uID = 1;
     n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     n.uCallbackMessage = WM_TRAY;
-    n.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+    static HICON small;                 /* LoadIcon would give the large one, and Windows would shrink it */
+    if (!small) small = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    n.hIcon = small;
     wcscpy(n.szTip, paused ? L"AsciiDesk (paused)" : APP_NAME);
     Shell_NotifyIconW(what, &n);
 }

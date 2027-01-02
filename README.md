@@ -1,3 +1,5 @@
+<img src="logo/logo.svg" alt="AsciiDesk logo" width="96">
+
 # AsciiDesk
 
 **Animated ASCII wallpapers for Windows, with a live system monitor built in.**
@@ -269,6 +271,7 @@ Every pull request is built and tested on GitHub, including installing and runni
 | `src/asciidesk.ini` | Default settings, also embedded in the program |
 | `src/version.h` | Version number |
 | `tests/` | Tests for the settings, layouts, translations, themes, data, donut and covered area |
+| `logo/` | The logo and the script that turns it into `src/asciidesk.ico` |
 | `installer/asciidesk.nsi` | Installer |
 
 **Add a wallpaper:** create a `.c` file that fills in a `Wallpaper` structure (see `core.h`), add it to the `WALLPAPERS` list in `core.c`, and include the file in `build.bat`, `build.sh`, `test.bat` and `test.sh`.
