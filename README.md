@@ -157,6 +157,18 @@ theme = neon
 
 Themes apply to the clock, the column and the dashboard. The donut has its own colors in `[donut]`.
 
+**Code rain.** Matrix adds rain with mirrored katakana, glow and scan lines, and draws the clock and the graphs with the same letters. The rain keeps away from the texts. Both effects can be turned off, or turned on in any other theme:
+
+```ini
+[theme.matrix]
+rain = 0
+katakana = 0
+```
+
+![The Matrix theme](docs/matrix.png)
+
+The letters come from MS Gothic, which is part of Windows. If it is missing, the rain uses Latin letters, and the clock and the graphs use the usual characters.
+
 **Change part of a theme.** Add a section with its name and only the colors you want to replace:
 
 ```ini
@@ -180,6 +192,7 @@ colorWarning = #ffcc00
 | `colorCpu`, `colorGpu`, `colorTemp`, `colorRam`, `colorDownload`, `colorUpload`, `colorPing`, `colorDisk`, `colorBattery`, `colorUptime` | Each item. `colorCpu` includes the cores, `colorGpu` the video memory and `colorTemp` the sensor |
 | `colorWarning` | Warnings |
 | `colorText` | Details and axes |
+| `rain`, `katakana` | Effects of the Matrix theme: 1 = on, 0 = off |
 
 **If your settings file is older than the themes,** it keeps working: the colors written in `[clock]`, `[column]`, `[dashboard]` and `[data]` are used until you choose a theme. To go back to them, choose *Colors in asciidesk.ini* in the menu, or write `theme = custom`.
 
@@ -236,6 +249,7 @@ Every pull request is built and tested on GitHub, including installing and runni
 | `src/panel.c` | Data layouts: pieces, placement and drawing |
 | `src/sysdata.c`, `sysdata.h` | Reads system data on a separate thread |
 | `src/theme.c` | Color themes |
+| `src/rain.c` | Code rain and its letters |
 | `src/lang.c` | Texts of the wallpapers in each language |
 | `src/compat.c` | Reads settings files from the first versions, which had Spanish names |
 | `src/asciidesk.ini` | Default settings, also embedded in the program |

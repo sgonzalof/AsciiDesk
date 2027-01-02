@@ -49,6 +49,7 @@ typedef struct {
     int16_t gSolid[NL][NC], gEdge[NL][NC], gFlying[NV][NC], gMark[3];
     wchar_t text[96];                   /* date already written: refreshed once a second */
     int textColor;
+    void *rain;                         /* only when it is the whole wallpaper */
 } Clock;
 
 static int randomInt(int n) { int i = (int)randf(0, (float)n); return i < n ? i : n - 1; }
@@ -59,6 +60,7 @@ void clockDestroy(void *e) {
     for (int i = 0; i < 11; i++) free(r->shapes[i].p);
     for (int i = 0; i < 5; i++) free(r->slots[i].g);
     free(r->dust);
+    rainDestroy(r->rain);
     free(r);
 }
 
@@ -236,10 +238,24 @@ static void writeDate(Clock *r, const SYSTEMTIME *s) {
     CharUpperW(r->text);
 }
 
+static int secondsStep(const Clock *r, const Grid *g) {
+    const int step = (int)((r->cfg.textWidth ? r->cfg.textWidth : g->cols * 0.6f) / 60);
+    return step < 1 ? 1 : step > 3 ? 3 : step;
+}
+static int secondsRow(const Clock *r, const Grid *g) { return (int)floorf(r->y0 + r->digitH + (r->cfg.secondsGap > 0 ? r->cfg.secondsGap : g->rows * 0.075f) + 0.5f); }
+static int dateGap(const Clock *r) { return r->cfg.dateGap ? r->cfg.dateGap : 5; }
+
+void clockQuiet(void *e, const Grid *g, void *rain) {
+    const Clock *r = e;
+    const int left = r->slots[0].col - 2, right = r->slots[4].col * 2 - r->slots[3].col + 2, top = (int)r->y0 - 1;
+    rainQuiet(rain, g, left, top, right - left, (int)ceilf(r->digitH) + 3, QUIET_DIM);
+    if (!r->cfg.seconds && !r->cfg.date && r->cfg.h24) return;
+    const int w = secondsStep(r, g) * 60 + 4, from = secondsRow(r, g) - 1;
+    rainQuiet(rain, g, (int)(g->cols * r->cfg.centerX + 0.5f) - w / 2, from, w, dateGap(r) + 3, QUIET_EMPTY);
+}
+
 static void drawSeconds(Clock *r, Grid *g, int f, int middle, int sec, float dt) {
-    int step = (int)((r->cfg.textWidth ? r->cfg.textWidth : g->cols * 0.6f) / 60);
-    step = step < 1 ? 1 : step > 3 ? 3 : step;
-    const int x = middle - (int)(step * 59 / 2.0f + 0.5f);
+    const int step = secondsStep(r, g), x = middle - (int)(step * 59 / 2.0f + 0.5f);
     if (f < 0 || f >= g->rows) return;
     for (int i = 0; i < 60; i++) {
         int c = x + i * step;
@@ -255,11 +271,12 @@ void *clockCreate(const Grid *g, const ClockCfg *cfg) {
     SYSTEMTIME s;
     if (!r) return NULL;
     r->cfg = *cfg;
+    const int kana = filmLetters();
     for (int n = 0; n < NC; n++) {
         int c = gradient(r->cfg.color, 4, (float)n / (NC - 1));
         for (int i = 0; i < NL; i++) {
-            r->gSolid[i][n] = (int16_t)glyph((wchar_t)SOLID[i], c);
-            r->gEdge[i][n] = (int16_t)glyph((wchar_t)EDGE[i], c);
+            r->gSolid[i][n] = (int16_t)(kana ? glyph(filmLetter((unsigned)i * 5), c | FILM(1, 0)) : glyph((wchar_t)SOLID[i], c));
+            r->gEdge[i][n] = (int16_t)(kana ? glyph(filmLetter((unsigned)i * 5 + 1), mix(r->cfg.background, c, 0.3f + 0.1f * i) | FILM(1, 0)) : glyph((wchar_t)EDGE[i], c));
         }
         for (int i = 0; i < NV; i++) r->gFlying[i][n] = (int16_t)glyph((wchar_t)FLYING[i], c);
     }
@@ -306,7 +323,9 @@ void clockAdvance(void *e, Grid *g, float dt) {
         Speck *p = &r->dust[i];
         p->x += p->v * dt * r->breeze;
         if (p->x < 0) p->x += width; else if (p->x > width) p->x -= width;
-        put(g, p->x, p->y + sinf(r->animTime * 0.3f + p->f) * 1.5f, r->gFlying[0][2]);
+        const float y = p->y + sinf(r->animTime * 0.3f + p->f) * 1.5f;
+        const int c = (int)floorf(p->x / CELL_W), f = (int)floorf(y);
+        if (c >= 0 && c < g->cols && f >= 0 && f < g->rows && g->cells[f * g->cols + c] < 0) put(g, p->x, y, r->gFlying[0][2]);    /* not over the rain */
     }
 
     /* Now and then a grain breaks loose */
@@ -343,8 +362,7 @@ void clockAdvance(void *e, Grid *g, float dt) {
         h->n = n;
     }
 
-    const int dateRow = r->cfg.dateGap ? r->cfg.dateGap : 5;
-    const int base = (int)floorf(r->y0 + r->digitH + (r->cfg.secondsGap > 0 ? r->cfg.secondsGap : g->rows * 0.075f) + 0.5f), middle = (int)(g->cols * r->cfg.centerX + 0.5f);
+    const int dateRow = dateGap(r), base = secondsRow(r, g), middle = (int)(g->cols * r->cfg.centerX + 0.5f);
     if (r->cfg.seconds) drawSeconds(r, g, base, middle, sec, dt);
     if (base + dateRow >= 0 && base + dateRow < g->rows) {
         const int n = (int)wcslen(r->text), step = r->cfg.textWidth && n * 2 > r->cfg.textWidth ? 1 : 2;
@@ -356,7 +374,15 @@ void clockAdvance(void *e, Grid *g, float dt) {
     }
 }
 
-static void *create(const Grid *g) { return clockCreate(g, &clockCfg); }
-static void advance(void *e, Grid *g, float dt, double t) { (void)t; clockAdvance(e, g, dt); }
+static void *create(const Grid *g) {
+    Clock *r = clockCreate(g, &clockCfg);
+    if (r && (r->rain = rainCreate(g))) clockQuiet(r, g, r->rain);
+    return r;
+}
+static void advance(void *e, Grid *g, float dt, double t) {
+    (void)t;
+    rainAdvance(((Clock *)e)->rain, g, dt);
+    clockAdvance(e, g, dt);
+}
 
 const Wallpaper CLOCK = {"clock", L"Clock", SETTINGS, &clockCfg.fps, &clockCfg.rows, &clockCfg.background, NULL, create, advance, clockDestroy};

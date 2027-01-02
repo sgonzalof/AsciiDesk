@@ -9,6 +9,7 @@ int main(void) {
     testLanguages();
     testCover();
     testDonut();
+    testRain();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

@@ -25,7 +25,8 @@
 #endif
 
 #define MAX_VIEWS 8
-#define MAX_GLYPHS 4095
+#define MAX_GLYPHS 8191
+#define FEW_GLYPHS 4095                 /* enough without the rain */
 #define PER_ROW 64                      /* letters per row in the atlas */
 #define WM_TRAY (WM_APP + 1)
 enum { M_PAUSE = 1, M_SETTINGS, M_STARTUP = 4, M_QUIT, M_DIAGNOSTICS, M_WALLPAPER = 100, M_LANGUAGE = 200, M_CUSTOM_COLORS = 299, M_THEME = 300 };
@@ -315,7 +316,7 @@ static uint32_t hashSettings(void) {
             const size_t n = strchr("fbc", a->type) ? 4 : a->type == 'l' ? strlen(a->target) + 1 : (wcslen(a->target) + 1) * sizeof(wchar_t);
             for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
         }
-    return h;
+    return (h ^ (uint32_t)(rain * 2 + katakana)) * 16777619u;
 }
 
 /* Changes one setting of [general] in asciidesk.ini and leaves the rest of the file as it is */
@@ -431,22 +432,27 @@ static double animTime;                 /* animation time: stands still while pa
 static UINT taskbarMsg;
 
 static struct { wchar_t letter; int color; } glyphs[MAX_GLYPHS];
-static int nGlyphs;
+static int nGlyphs, maxGlyphs = FEW_GLYPHS;
 
-static uint16_t hashTable[8192];        /* hash table: 0 = free; otherwise, glyph number + 1 */
+static uint16_t hashTable[16384];       /* hash table: 0 = free; otherwise, glyph number + 1 */
 
 int glyph(wchar_t letter, int color) {
-    uint32_t h = ((uint32_t)color * 31u + letter) * 2654435761u >> 19;
-    for (; hashTable[h]; h = (h + 1) & 8191)
+    uint32_t h = ((uint32_t)color * 31u + letter) * 2654435761u >> 18;
+    for (; hashTable[h]; h = (h + 1) & 16383)
         if (glyphs[hashTable[h] - 1].letter == letter && glyphs[hashTable[h] - 1].color == color) return hashTable[h] - 1;
-    if (nGlyphs >= MAX_GLYPHS) return -1;
+    if (nGlyphs >= maxGlyphs) return -1;
     glyphs[nGlyphs].letter = letter;
     glyphs[nGlyphs].color = color;
     hashTable[h] = (uint16_t)++nGlyphs;
     return nGlyphs - 1;
 }
 
-static void forgetGlyphs(void) { nGlyphs = 0; memset(hashTable, 0, sizeof hashTable); }
+static void forgetGlyphs(void) {
+    nGlyphs = 0;
+    maxGlyphs = (rain || katakana) && wallpaper != &DONUT ? MAX_GLYPHS : FEW_GLYPHS;
+    memset(hashTable, 0, sizeof hashTable);
+    filmForget();
+}
 
 static COLORREF toRef(int c) { return RGB(c >> 16 & 255, c >> 8 & 255, c & 255); }
 
@@ -475,7 +481,7 @@ static void freeBuffers(View *v) {
 static void paintAtlas(View *v) {
     const int cw = v->r.cw, ch = v->r.ch;
     if (!v->painted) {
-        RECT r = {0, 0, cw * PER_ROW, ch * ((MAX_GLYPHS + 1) / PER_ROW)};
+        RECT r = {0, 0, cw * PER_ROW, ch * ((maxGlyphs + 1) / PER_ROW)};
         FillRect(v->dcAtlas, &r, brush);
     }
     HFONT f = CreateFontW(-ch, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS,
@@ -485,8 +491,13 @@ static void paintAtlas(View *v) {
     GetTextMetricsW(v->dcAtlas, &tm);
     SetBkMode(v->dcAtlas, TRANSPARENT);
     SetTextAlign(v->dcAtlas, TA_CENTER | TA_TOP);
+    GdiFlush();
     for (int i = v->painted; i < nGlyphs; i++) {
         int x = (i + 1) % PER_ROW * cw, y = (i + 1) / PER_ROW * ch;
+        if (glyphs[i].color & FILM(0, 0)) {
+            filmPaint(v->atlas + (size_t)y * cw * PER_ROW + x, cw * PER_ROW, cw, ch, glyphs[i].letter, glyphs[i].color, *wallpaper->color);
+            continue;
+        }
         RECT c = {x, y, x + cw, y + ch};
         SetTextColor(v->dcAtlas, toRef(glyphs[i].color));
         const int accented = glyphs[i].letter >= 0xC0 && glyphs[i].letter <= 0xDE;  /* À-Þ: lowered a little so that the accent fits */
@@ -522,7 +533,7 @@ static int prepareView(View *v) {
     v->dcBuffer = CreateCompatibleDC(dc);
     v->dcAtlas = CreateCompatibleDC(dc);
     v->bmBuffer = createCanvas(dc, r->cols * r->cw, r->rows * r->ch, &v->buffer);
-    v->bmAtlas = createCanvas(dc, r->cw * PER_ROW, r->ch * ((MAX_GLYPHS + 1) / PER_ROW), &v->atlas);
+    v->bmAtlas = createCanvas(dc, r->cw * PER_ROW, r->ch * ((maxGlyphs + 1) / PER_ROW), &v->atlas);
     ReleaseDC(v->window, dc);
     if (v->bmBuffer) v->oldB = SelectObject(v->dcBuffer, v->bmBuffer);
     if (v->bmAtlas) v->oldA = SelectObject(v->dcAtlas, v->bmAtlas);

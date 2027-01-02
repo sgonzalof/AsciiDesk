@@ -95,6 +95,18 @@ static void testThemes(void) {
     CHECK(n > 2 && !wcscmp(themeName(n - 1), L"other") && themeGroup(n - 1) == 2);
     load("[general]\ntheme = other\n[theme.other]\n");
     CHECK(nProblems == 0 && integer("data", "colorCpu") == 0xff9646);       /* starts from Aurora */
+    /* the effects of Matrix: on by default there, and optional anywhere */
+    load("[general]\ntheme = matrix\n");
+    CHECK(rain && katakana);
+    const uint32_t raining = hashSettings();
+    load("[general]\ntheme = matrix\n[theme.matrix]\nrain = 0\n");
+    CHECK(nProblems == 0 && !rain && katakana && hashSettings() != raining);
+    load("[general]\ntheme = mine\n[theme.mine]\nbase = matrix\nkatakana = 0\n");
+    CHECK(nProblems == 0 && rain && !katakana);
+    load("[general]\ntheme = neon\n[theme.neon]\nrain = 1\n");
+    CHECK(nProblems == 0 && rain && !katakana);
+    load("[general]\ntheme = custom\n");
+    CHECK(!rain && !katakana);
     /* mistakes */
     load("[general]\ntheme = nen\n");
     CHECK(says(L"Line 2: there is no theme called \"nen\"") && integer("data", "colorCpu") == 0xff9646);
