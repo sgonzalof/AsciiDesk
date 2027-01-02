@@ -17,6 +17,7 @@ static int colors[N_COLORS];
 
 const Setting DATA_SETTINGS[] = {
     {"interval", 'f', &dataCfg.every, "1", 0.5f, 60},
+    {"readWhenCovered", 'b', &dataCfg.whenCovered, "1", 0, 0},
     {"drive", 't', dataCfg.drive, "C", 0, 0},
     {"ping", 'a', dataCfg.ping, "1.1.1.1", 0, 0},
     {"warnUsage", 'f', &dataCfg.warnUsage, "95", 1, 101},

@@ -10,7 +10,7 @@ AsciiDesk draws moving text art behind your desktop icons: a clock made of sand,
 ## Features
 
 - **Native and light.** One small executable that uses the Windows API directly.
-- **Stays out of the way.** Drawing stops when your windows cover the desktop, one or several together, when the session is locked and, optionally, on battery.
+- **Stays out of the way.** Drawing stops when your windows cover the desktop, one or several together, when the session is locked and, optionally, on battery. The graphs are still complete when you return.
 - **Live system data.** CPU, cores, memory, GPU, temperatures, network, ping, disk, battery and uptime. Only what you show is read.
 - **Your layout.** Choose which data to show, where, in which color, and as a graph, line, bar, number or text.
 - **Themes.** Twelve color themes, and you can change any of them or make your own.
@@ -196,6 +196,20 @@ colorWarning = #ffcc00
 
 **If your settings file is older than the themes,** it keeps working: the colors written in `[clock]`, `[column]`, `[dashboard]` and `[data]` are used until you choose a theme. To go back to them, choose *Colors in asciidesk.ini* in the menu, or write `theme = custom`.
 
+### Graphs while windows cover the desktop
+
+Drawing stops, but the data is still read, so the graphs are complete when you return. To keep this light:
+
+- CPU, cores, memory and network are read as often as usual.
+- GPU, video memory, temperatures and disk are read every 5 seconds. The GPU value is the average of those seconds, so a short peak looks lower and wider.
+
+There is a gap only when there is no data: after a pause, with the session locked, on battery with `pauseOnBattery = 1`, or after the PC has been suspended. To stop reading while the desktop is covered too:
+
+```ini
+[data]
+readWhenCovered = 0
+```
+
 ### Warnings
 
 The `[data]` section sets the refresh interval and the warning limits. For example, `warnTemp = 80` switches temperatures to the warning color at 80 °C.
@@ -254,7 +268,7 @@ Every pull request is built and tested on GitHub, including installing and runni
 | `src/compat.c` | Reads settings files from the first versions, which had Spanish names |
 | `src/asciidesk.ini` | Default settings, also embedded in the program |
 | `src/version.h` | Version number |
-| `tests/` | Tests for the settings, layouts, translations, donut and covered area |
+| `tests/` | Tests for the settings, layouts, translations, themes, data, donut and covered area |
 | `installer/asciidesk.nsi` | Installer |
 
 **Add a wallpaper:** create a `.c` file that fills in a `Wallpaper` structure (see `core.h`), add it to the `WALLPAPERS` list in `core.c`, and include the file in `build.bat`, `build.sh`, `test.bat` and `test.sh`.

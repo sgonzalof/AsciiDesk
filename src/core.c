@@ -11,7 +11,7 @@
  *        asciidesk.exe --window clock    opens it in a normal window, for testing
  *        --demo                          sample data for the layouts with system data
  */
-#include "core.h"
+#include "sysdata.h"
 #include "cover.h"
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -776,13 +776,14 @@ static BOOL CALLBACK checkCovered(HWND h, LPARAM p) {
     return left;                        /* nothing left to see: no need to look at more windows */
 }
 
-/* Returns whether any monitor needs drawing */
-static int isVisible(void) {
+/* Does any monitor need drawing? If not, the data is still read when it is only because of the windows on top */
+enum { STOPPED, HIDDEN, VISIBLE };
+static int visibility(void) {
     SYSTEM_POWER_STATUS s;
     int any = 0;
-    if (paused || locked || !nViews) return 0;
-    if (windowed) return !IsIconic(views->window);
-    if (pauseOnBattery && GetSystemPowerStatus(&s) && s.ACLineStatus == 0) return 0;
+    if (paused || locked || !nViews) return STOPPED;
+    if (windowed) return IsIconic(views->window) ? HIDDEN : VISIBLE;
+    if (pauseOnBattery && GetSystemPowerStatus(&s) && s.ACLineStatus == 0) return STOPPED;
     static Cover area[MAX_VIEWS];
     for (int i = 0; i < nViews; i++) {
         MONITORINFO mi = {0};
@@ -792,7 +793,7 @@ static int isVisible(void) {
     }
     EnumWindows(checkCovered, (LPARAM)area);
     for (int i = 0; i < nViews; i++) any |= !views[i].covered;
-    return any;
+    return any ? VISIBLE : HIDDEN;
 }
 
 /* ------------------------------ Tray icon and menu ------------------------------ */
@@ -974,7 +975,7 @@ static int mainLoop(void) {
     HANDLE t = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!t) t = CreateWaitableTimerW(NULL, FALSE, NULL);
     double prev = seconds(), nextFrame = prev, nextCheck = 0, spentTotal = 0;
-    int visible = 1, measured = 0;
+    int state = VISIBLE, measured = 0;
     for (;;) {
         MSG m;
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
@@ -985,11 +986,12 @@ static int mainLoop(void) {
         double now = seconds(), wait;
         if (now >= nextCheck) {
             if (iniChanged()) reload();  /* saving the .ini is enough */
-            visible = isVisible();
+            state = visibility();
             nextCheck = now + (iniSettling ? 0.2 : 0.5);
         }
-        if (paused || locked) visible = 0;
-        if (!visible) {
+        if (paused || locked) state = STOPPED;
+        if (state != VISIBLE) {
+            if (state == HIDDEN && (wallpaper == &COLUMN || wallpaper == &DASHBOARD)) sysCovered();
             prev = now;
             nextFrame = now;
             wait = 0.5;                 /* asleep: only checks whether it becomes visible again */
