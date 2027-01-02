@@ -32,4 +32,8 @@ jobs:
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "AsciiDesk ${GITHUB_REF_NAME#v}"
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          notes=docs/releases/$version.md
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "$GITHUB_REF_NAME" dist/* --draft "$@" --title "AsciiDesk $version"
