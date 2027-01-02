@@ -6,8 +6,8 @@
 
 AsciiDesk draws moving text art behind your desktop icons: a clock made of sand, CPU, GPU, memory and network graphs, or a spinning 3D donut. It is a single native program written in C, with no browser engine and no background services.
 
-![Full-screen dashboard with clock and system data](docs/dashboard.png)
-<sub>The full-screen dashboard, shown with sample data.</sub>
+![The dashboard in three themes, the donut and the clock](docs/demo.gif)
+<sub>The dashboard in the Aurora, Matrix and Neon themes, the donut and the clock, with sample data.</sub>
 
 ## Features
 
@@ -29,6 +29,8 @@ AsciiDesk draws moving text art behind your desktop icons: a clock made of sand,
 | `column` | Data column | Clock and data in one column; the rest of the desktop stays clear |
 | `clock` | Clock | Clock whose digits crumble and re-form every minute |
 | `donut` | Donut | Spinning 3D donut |
+
+![Full-screen dashboard with clock and system data](docs/dashboard.png)
 
 | Column | Clock | Donut |
 | --- | --- | --- |
@@ -273,6 +275,7 @@ Every pull request is built and tested on GitHub, including installing and runni
 | `tests/` | Tests for the settings, layouts, translations, themes, data, donut and covered area |
 | `logo/` | The logo and the script that turns it into `src/asciidesk.ico` |
 | `installer/asciidesk.nsi` | Installer |
+| `docs/releases/` | Notes of each release |
 
 **Add a wallpaper:** create a `.c` file that fills in a `Wallpaper` structure (see `core.h`), add it to the `WALLPAPERS` list in `core.c`, and include the file in `build.bat`, `build.sh`, `test.bat` and `test.sh`.
 
