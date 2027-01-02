@@ -20,17 +20,27 @@ static CRITICAL_SECTION lock;
 static HANDLE thread, wake;
 static SysData sysData;                 /* guarded by "lock" */
 static DataCfg cfg;                     /* guarded by "lock" */
-static volatile LONG lastUse;
+static volatile LONG lastUse, lastCovered;      /* when the data was last asked for, and last known to be covered */
+static volatile LONG asleep;
+static DWORD patience = 3000;           /* ms without either of them before the thread sleeps */
+
+/* They need slow queries to Windows, or hardly change: while covered, they are read every SLOW_EVERY seconds */
+#define SLOW_ITEMS (1u << D_GPU | 1u << D_VRAM | 1u << D_GPUTEMP | 1u << D_SENSOR | 1u << D_DISK)
+#define SLOW_EVERY 5
 
 #define HAS(items, i) ((items) >> (i) & 1)
 
 /* ------------------------------ Helpers ------------------------------ */
 
+/* A value takes one column of the graph, plus those of the readings that were skipped: the time scale stays the same */
 static void record(Reading *d, float v) {
-    d->total++;
     d->fresh = 1;
-    if (d->n < HISTORY) d->history[d->n++] = v;
-    else { memmove(d->history, d->history + 1, sizeof(float) * (HISTORY - 1)); d->history[HISTORY - 1] = v; }
+    for (int i = d->owed < HISTORY ? d->owed : HISTORY - 1; i >= 0; i--) {
+        d->total++;
+        if (d->n < HISTORY) d->history[d->n++] = v;
+        else { memmove(d->history, d->history + 1, sizeof(float) * (HISTORY - 1)); d->history[HISTORY - 1] = v; }
+    }
+    d->owed = 0;
 }
 
 static void localizeDecimal(wchar_t *t) { for (; *t; t++) if (*t == L'.') *t = decimalMark(); }
@@ -78,7 +88,7 @@ typedef NTSTATUS(NTAPI *NtQueryFn)(int, PVOID, ULONG, PULONG);
 
 static double toNumber(FILETIME f) { return (double)(((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime); }
 
-static void readCpu(SysData *o, unsigned items) {
+static void readCpu(SysData *o, unsigned items, int details) {
     static double prevIdle, prevTotal;
     static CoreTimes prev[MAX_CORES], now[MAX_CORES];
     static NtQueryFn queryFn;
@@ -91,7 +101,7 @@ static void readCpu(SysData *o, unsigned items) {
     }
     PERFORMANCE_INFORMATION p = {0};
     p.cb = sizeof p;
-    if (HAS(items, D_CPU) && K32GetPerformanceInfo(&p, sizeof p)) swprintf(o->d[D_CPU].extra, 48, tr(T_PROCESSES), (unsigned)p.ProcessCount, (unsigned)p.ThreadCount);
+    if (details && HAS(items, D_CPU) && K32GetPerformanceInfo(&p, sizeof p)) swprintf(o->d[D_CPU].extra, 48, tr(T_PROCESSES), (unsigned)p.ProcessCount, (unsigned)p.ThreadCount);
 
     if (!HAS(items, D_CORES)) return;
     if (!queryFn) queryFn = (NtQueryFn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
@@ -546,13 +556,32 @@ static void dropStale(SysData *o, unsigned items) {
         Reading *d = &o->d[i];
         if (i == D_PING || !HAS(items, i) || !d->available) continue;     /* the ping has its own rhythm */
         if (d->fresh) { d->missed = 0; continue; }
-        if (++d->missed < 3) continue;
+        if (++d->missed < 3 && !d->owed) continue;
         wcscpy(d->text, L"--");
         wcscpy(d->compact, L"-");
         d->extra[0] = 0;
         d->value = 0;
         record(d, -1);
     }
+}
+
+/* Leaves a gap in the graphs: there is no data for the time that has passed */
+static void leaveGap(SysData *o) {
+    for (int i = 0; i < N_ITEMS; i++) if (o->d[i].n) { o->d[i].owed = 0; record(&o->d[i], -1); }
+}
+
+/* What to read this time. While covered, the slow items wait for their turn and owe a column to their graphs */
+static unsigned itemsNow(SysData *o, unsigned items, int covered, float every) {
+    static int waited;
+    if (!covered || ++waited * every >= SLOW_EVERY) { waited = 0; return items; }
+    for (int i = 0; i < N_ITEMS; i++) if (HAS(items & SLOW_ITEMS, i) && o->d[i].n) o->d[i].owed++;
+    return items & ~SLOW_ITEMS;
+}
+
+enum { NOBODY, COVERED, WATCHED };
+static int audience(int whenCovered) {
+    const DWORD t = GetTickCount();
+    return t - (DWORD)lastUse <= patience ? WATCHED : whenCovered && t - (DWORD)lastCovered <= patience ? COVERED : NOBODY;
 }
 
 static void publish(SysData *o) {
@@ -573,6 +602,8 @@ static DWORD WINAPI worker(void *x) {
         LeaveCriticalSection(&lock);
         ULONGLONG t = GetTickCount64();
         double sec = prev ? (t - prev) / 1000.0 : 0;
+        /* The PC has been suspended in between */
+        if (prev && sec > c.every + 10) { leaveGap(&o); sec = 0; }
         prev = t;
         /* Reads only what is on the wallpaper, plus what those items mention in their details */
         const LONG pending = requested;
@@ -584,13 +615,14 @@ static DWORD WINAPI worker(void *x) {
         else {
             for (int i = 0; i < N_ITEMS; i++) if (!HAS(items, i)) memset(&o.d[i], 0, sizeof o.d[i]);
             for (int i = 0; i < N_ITEMS; i++) o.d[i].fresh = 0;
-            readCounters(items);
-            readCpu(&o, items);
+            const int covered = !pending && audience(c.whenCovered) == COVERED;
+            const unsigned now = itemsNow(&o, items, covered, c.every);
+            if (now == items) { readCounters(items); readGpu(&o, items); }
+            readCpu(&o, items, !covered);
             if (HAS(items, D_RAM)) readMemory(&o);
-            readGpu(&o, items);
             readNetwork(&o, items, sec, c.ping);
-            readRest(&o, items, c.drive);
-            dropStale(&o, items);
+            readRest(&o, now, c.drive);
+            dropStale(&o, now);
         }
         for (int i = 0; i < N_ITEMS; i++) {
             Reading *d = &o.d[i];
@@ -611,11 +643,14 @@ static DWORD WINAPI worker(void *x) {
             finishPing(&o, HAS(items, D_PING) ? c.ping : L"");
             publish(&o);
         }
-        /* Nobody is watching (paused, covered desktop or another wallpaper): sleep until they return */
-        if (!requested && GetTickCount() - (DWORD)lastUse > 3000) {
+        /* No use for the data (paused, locked or another wallpaper): sleep until there is */
+        if (!requested && audience(c.whenCovered) == NOBODY) {
+            InterlockedExchange(&asleep, 1);
+            if (audience(c.whenCovered) != NOBODY && InterlockedExchange(&asleep, 0)) continue;     /* it was needed just now */
             WaitForSingleObject(wake, INFINITE);
+            InterlockedExchange(&asleep, 0);
             prev = 0;
-            for (int i = 0; i < N_ITEMS; i++) if (o.d[i].n) record(&o.d[i], -1);     /* a gap in the graphs for the time asleep */
+            leaveGap(&o);
         }
     }
     return 0;
@@ -636,11 +671,17 @@ void sysUse(const DataCfg *c) {
     else SetEvent(wake);
 }
 
+/* Wakes the thread only if it is asleep: an extra reading, too close to the last one, would show false peaks */
+static void touch(volatile LONG *when) {
+    InterlockedExchange(when, (LONG)GetTickCount());
+    if (InterlockedExchange(&asleep, 0)) SetEvent(wake);
+}
+
+void sysCovered(void) { if (thread && cfg.whenCovered) touch(&lastCovered); }      /* cfg is only written by the thread that calls this */
+
 int sysCopy(SysData *d) {
     int raised = 0;
-    DWORD t = GetTickCount();
-    if (t - (DWORD)lastUse > 2500) SetEvent(wake);
-    InterlockedExchange(&lastUse, (LONG)t);
+    touch(&lastUse);
     EnterCriticalSection(&lock);
     if (sysData.version != d->version) { *d = sysData; raised = 1; }
     LeaveCriticalSection(&lock);

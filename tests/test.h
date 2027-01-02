@@ -12,4 +12,5 @@ void testLanguages(void);
 void testCover(void);
 void testDonut(void);
 void testRain(void);
+void testData(void);
 #endif

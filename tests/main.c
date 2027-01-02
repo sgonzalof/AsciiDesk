@@ -10,6 +10,7 @@ int main(void) {
     testCover();
     testDonut();
     testRain();
+    testData();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }
